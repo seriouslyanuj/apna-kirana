@@ -1,0 +1,5 @@
+# Apna Kirana — agent instructions (handoff baseline)
+
+GitHub Copilot is the implementation agent; Codex is the independent reviewer unless the user explicitly changes the role. Read docs/PRD.md, docs/BUSINESS_RULES.md, docs/FIGMA_HANDOFF.md, docs/ARCHITECTURE.md, docs/AUDIT_CHECKLIST.md and existing implementation/progress documentation before auditing. Preserve any more detailed original master prompt already present. If repository docs disagree, identify the discrepancy; do not silently change the requirements.
+
+Initial audit is read-only for application source. Check git status/diff and branch, do not revert other agents' changes, do not modify real data or expose secrets, run only safe local/test commands. Write an audit report only in the requested docs path. Provide evidence and file:line for findings, classify P0–P3, distinguish verified from unverified. Prioritize stock concurrency, authorization, monetary correctness, localization and rural mobile usability. No unsupported claims about Figma or tests. Read existing agent instructions first and merge these directions instead of overwriting valuable project conventions.

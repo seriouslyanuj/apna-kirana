@@ -1,0 +1,9 @@
+# How to use this package
+
+This package consolidates the chat's agreed requirements for an independent Codex audit. It is not a verbatim transcript, does not include application source or image files, and does not establish implementation status. Do not overwrite existing documentation: extract into a temporary folder, compare and merge, or copy the whole package under docs/chat-handoff/ and point Codex to that folder. Keep existing root AGENTS.md and PRD if present. If root AGENTS.md does not exist, you may copy this one to the root (adjust references if files are under docs/chat-handoff). No secret credentials are included.
+
+In ChatGPT desktop app, choose Codex, create/select a local project and attach the exact folder used by VS Code. Start a chat in that project, not a standalone chat. Paste:
+
+> You are the independent code auditor for Apna Kirana. Read docs/chat-handoff/AGENTS.md and all Markdown files in docs/chat-handoff/docs/ (or the corresponding root AGENTS.md and docs files if merged). Read existing repo docs and original master prompt too. First verify repository path, Git status, architecture, and progress. Audit against the baseline without modifying source code. Run safe local tests/build/lint/typecheck as appropriate, never touch production data. Record evidence and P0–P3 findings with exact file:line, requirements traceability, test results, limitations and fixes in docs/AUDIT_REPORT.md. If there is already a report, use a new dated filename. Do not claim unverified functionality works. Copilot will implement fixes; you will re-audit.
+
+After audit, tell Copilot to read the report, fix confirmed findings in priority order with regression tests, then ask Codex to re-audit. Avoid simultaneous source edits by both agents. Use a stable commit for each review where feasible.
