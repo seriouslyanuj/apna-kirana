@@ -7,13 +7,36 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_DATABASE: apna_kirana_test
+          MYSQL_USER: apna_test
+          MYSQL_PASSWORD: ci-test-only
+          MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 --protocol=TCP --silent"
+          --health-interval=10s --health-timeout=5s --health-retries=12
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-      - run: pip install pytest fastapi sqlalchemy pydantic pydantic-settings python-jose python-multipart aiosqlite psycopg[binary] httpx
-      - run: pytest backend/tests
+      - run: python -m pip install -e ".[test]"
+        working-directory: backend
+      - run: python -m pytest
+        working-directory: backend
+      - run: |
+          python -m alembic upgrade head
+          python -m alembic check
+          python -m pytest
+        working-directory: backend
+        env:
+          DATABASE_URL: mysql+pymysql://apna_test:ci-test-only@127.0.0.1:3306/apna_kirana_test?charset=utf8mb4
+          APNA_TEST_MYSQL_URL: mysql+pymysql://apna_test:ci-test-only@127.0.0.1:3306/apna_kirana_test?charset=utf8mb4
       - uses: actions/setup-node@v4
         with:
           node-version: "20"

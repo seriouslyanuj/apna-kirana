@@ -9,13 +9,11 @@ from pathlib import Path
 from fastapi import FastAPI, Depends, HTTPException, Header, Request, Response, Cookie
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from jose import JWTError
 from sqlalchemy.orm import Session
 from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 
 from app.core.config import settings
-from app.core.security import create_session_token, decode_session_token
 from app.db.session import get_db
 from app.db.models import User, Category, Product, Address, Cart, CartItem, Order, OrderItem, Payment, DeliveryBatch, DeliveryBatchOrder, InventoryReservation, OrderStatusHistory, UserSession, InventoryMovement, OfflineSale, OfflineSaleItem, StoreSettings
 from app.schemas import (
@@ -101,23 +99,27 @@ async def csrf_protection(request: Request, call_next):
     return await call_next(request)
 
 
+def session_user(session_cookie: str | None, db: Session) -> User | None:
+    if not session_cookie:
+        return None
+    return db.scalar(
+        select(User)
+        .join(UserSession, UserSession.user_id == User.id)
+        .where(
+            UserSession.token_hash == token_digest(session_cookie),
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > datetime.utcnow(),
+            User.is_active.is_(True),
+        )
+    )
+
+
 def current_user(
-    authorization: str = Header(default=""),
     session_cookie: str | None = Cookie(default=None, alias="ak_session"),
     db: Session = Depends(get_db),
 ) -> User:
-    user = None
-    if session_cookie:
-        session = db.scalar(select(UserSession).where(UserSession.token_hash == token_digest(session_cookie)))
-        if session and not session.revoked_at and session.expires_at > datetime.utcnow():
-            user = db.get(User, session.user_id)
-    elif authorization.startswith("Bearer ") and not settings.is_production:
-        try:
-            payload = decode_session_token(authorization.removeprefix("Bearer "))
-            user = db.get(User, int(payload["sub"]))
-        except (JWTError, ValueError, KeyError):
-            user = None
-    if not user or not user.is_active:
+    user = session_user(session_cookie, db)
+    if not user:
         raise HTTPException(status_code=401, detail="Invalid session")
     return user
 
@@ -126,19 +128,6 @@ def admin_user(user: User = Depends(current_user)) -> User:
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
     return user
-
-
-def cart_user_id(authorization: str, session_cookie: str | None, db: Session) -> int | None:
-    if session_cookie:
-        session = db.scalar(select(UserSession).where(UserSession.token_hash == token_digest(session_cookie)))
-        if session and not session.revoked_at and session.expires_at > datetime.utcnow():
-            return session.user_id
-    if authorization.startswith("Bearer ") and not settings.is_production:
-        try:
-            return int(decode_session_token(authorization[7:])["sub"])
-        except (JWTError, ValueError, KeyError):
-            return None
-    return None
 
 
 @app.get("/api/v1/health")
@@ -216,14 +205,23 @@ def delivery_quote(
 
 @app.post("/api/v1/auth/dev-login")
 def dev_login(payload: DevLoginRequest, response: Response, db: Session = Depends(get_db)):
-    if settings.is_production or not settings.dev_login_enabled:
+    if settings.app_env.strip().lower() not in {"development", "dev"} or not settings.dev_login_enabled:
         raise HTTPException(status_code=404, detail="Not found")
     email = str(payload.email).strip().lower()
     user = db.scalar(select(User).where(User.email == email))
-    if not user:
+    if user is None:
         user = User(email=email, full_name=payload.name or "Customer", role="customer")
         db.add(user)
         db.flush()
+    else:
+        # Hold the account write lock until session issuance, including during owner provisioning.
+        eligible = db.execute(
+            update(User)
+            .where(User.id == user.id, User.role == "customer", User.is_active.is_(True))
+            .values(is_active=True)
+        )
+        if eligible.rowcount != 1:
+            raise HTTPException(status_code=403, detail="Development sign-in is unavailable for this account")
     guest_key = payload.guest_key
     if guest_key:
         guest_cart = db.scalar(select(Cart).where(Cart.guest_key == guest_key))
@@ -238,11 +236,11 @@ def dev_login(payload: DevLoginRequest, response: Response, db: Session = Depend
                     user_item = db.scalar(select(CartItem).where(CartItem.cart_id == user_cart.id, CartItem.product_id == guest_item.product_id))
                     if user_item:
                         user_item.quantity += guest_item.quantity
+                        db.delete(guest_item)
                     else:
                         guest_item.cart_id = user_cart.id
+                db.flush()
                 db.delete(guest_cart)
-    db.commit()
-    db.refresh(user)
     issue_session(user, db, response)
     return {"user": {"id": user.id, "email": user.email, "name": user.full_name, "role": user.role}}
 
@@ -364,17 +362,17 @@ def create_product(payload: ProductCreate, _admin: User = Depends(admin_user), d
 
 
 @app.post("/api/v1/admin/inventory/adjustments")
-def adjust_inventory(payload: dict, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
-    product = db.get(Product, int(payload["product_id"]))
+def adjust_inventory(payload: InventoryAdjustment, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    product = db.scalar(select(Product).where(Product.id == payload.product_id).with_for_update())
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
-    quantity = int(payload["quantity"])
-    if payload.get("reason") == "sale":
-        if product.stock - product.reserved < quantity:
-            raise HTTPException(status_code=409, detail="Insufficient stock")
-        product.stock -= quantity
-    else:
-        product.stock += quantity
+    quantity = -payload.quantity if payload.reason in {"sale", "damaged", "expired"} else payload.quantity
+    if product.stock + quantity < product.reserved:
+        raise HTTPException(status_code=409, detail="Insufficient unreserved stock")
+    product.stock += quantity
+    db.add(InventoryMovement(
+        product_id=product.id, actor_user_id=admin.id, movement_type=payload.reason, quantity_delta=quantity,
+    ))
     db.commit()
     return {"id": product.id, "stock": product.stock, "available": product.stock-product.reserved}
 
@@ -537,7 +535,7 @@ def validate_checkout(
     subtotal = 0
     for item in items:
         product = db.get(Product, item.product_id)
-        if not product or item.quantity > product.stock - product.reserved:
+        if not product or product.status != "published" or item.quantity > product.stock - product.reserved:
             raise HTTPException(status_code=409, detail="Stock changed before checkout")
         subtotal += product.price_paise * item.quantity
     quote = delivery_quote(db, address.village, address.pin_code, subtotal)
@@ -546,17 +544,16 @@ def validate_checkout(
 
 @app.get("/api/v1/cart")
 def get_cart(
-    authorization: str = Header(default=""),
     guest_key: str = Header(default="", alias="X-Guest-Key"),
     session_cookie: str | None = Cookie(default=None, alias="ak_session"),
     db: Session = Depends(get_db),
 ):
     cart = None
-    user_id = cart_user_id(authorization, session_cookie, db)
-    if user_id:
-        cart = db.scalar(select(Cart).where(Cart.user_id == user_id))
-    if not cart and guest_key:
-        cart = db.scalar(select(Cart).where(Cart.guest_key == guest_key))
+    user = session_user(session_cookie, db)
+    if user:
+        cart = db.scalar(select(Cart).where(Cart.user_id == user.id))
+    elif guest_key:
+        cart = db.scalar(select(Cart).where(Cart.user_id.is_(None), Cart.guest_key == guest_key))
     if not cart:
         return {"items": [], "subtotal_paise": 0}
     rows = db.scalars(select(CartItem).where(CartItem.cart_id == cart.id)).all()
@@ -573,126 +570,153 @@ def get_cart(
 
 @app.post("/api/v1/cart/items")
 def add_cart_item(
-    payload: dict,
-    authorization: str = Header(default=""),
+    payload: CartItemCreate,
     guest_key: str = Header(default="", alias="X-Guest-Key"),
     session_cookie: str | None = Cookie(default=None, alias="ak_session"),
     db: Session = Depends(get_db),
 ):
-    cart = None
-    user_id = cart_user_id(authorization, session_cookie, db)
-    if user_id:
-        cart = db.scalar(select(Cart).where(Cart.user_id == user_id))
-    if not cart:
-        if user_id is not None:
-            cart = Cart(user_id=user_id)
-        else:
-            key = guest_key or secrets.token_hex(16)
-            cart = db.scalar(select(Cart).where(Cart.guest_key == key))
-            if not cart:
-                cart = Cart(guest_key=key)
-        if cart.id is None:
-            db.add(cart)
-            db.flush()
-    product = db.get(Product, int(payload["product_id"]))
-    quantity = int(payload.get("quantity", 1))
+    user = session_user(session_cookie, db)
+    if user:
+        cart = db.scalar(select(Cart).where(Cart.user_id == user.id)) or Cart(user_id=user.id)
+    else:
+        key = guest_key or secrets.token_hex(16)
+        cart = db.scalar(select(Cart).where(Cart.user_id.is_(None), Cart.guest_key == key)) or Cart(guest_key=key)
+    if cart.id is None:
+        db.add(cart)
+        db.flush()
+    product = db.get(Product, payload.product_id)
     if not product or product.status != "published":
         raise HTTPException(status_code=404, detail="Product not found")
-    if quantity < 1 or product.stock-product.reserved < quantity:
-        raise HTTPException(status_code=409, detail="Insufficient stock")
     item = db.scalar(select(CartItem).where(CartItem.cart_id == cart.id, CartItem.product_id == product.id))
+    quantity = payload.quantity + (item.quantity if item else 0)
+    if quantity > product.stock - product.reserved or quantity > 10000:
+        raise HTTPException(status_code=409, detail="Insufficient stock or quantity limit exceeded")
     if item:
-        item.quantity += quantity
+        item.quantity = quantity
     else:
         db.add(CartItem(cart_id=cart.id, product_id=product.id, quantity=quantity))
     db.commit()
     return {"guest_key": cart.guest_key, "message": "Added to cart"}
 
 
-@app.patch("/api/v1/cart/items/{item_id}")
-def update_cart_item(item_id: int, payload: dict, authorization: str = Header(default=""), guest_key: str = Header(default="", alias="X-Guest-Key"), db: Session = Depends(get_db)):
-    item = db.get(CartItem, item_id)
+def owned_cart_item(item_id: int, guest_key: str, session_cookie: str | None, db: Session) -> CartItem:
+    user = session_user(session_cookie, db)
+    stmt = select(CartItem).join(Cart, Cart.id == CartItem.cart_id).where(CartItem.id == item_id)
+    item = None
+    if user:
+        item = db.scalar(stmt.where(Cart.user_id == user.id))
+    elif guest_key:
+        item = db.scalar(stmt.where(Cart.user_id.is_(None), Cart.guest_key == guest_key))
     if not item:
         raise HTTPException(status_code=404, detail="Cart item not found")
-    cart = db.get(Cart, item.cart_id)
-    if authorization.startswith("Bearer "):
-        try:
-            user_id = int(decode_session_token(authorization[7:])["sub"])
-        except (JWTError, ValueError, KeyError):
-            raise HTTPException(status_code=401, detail="Invalid session")
-        if cart.user_id != user_id and not (cart.user_id is None and guest_key and cart.guest_key == guest_key):
-            raise HTTPException(status_code=404, detail="Cart item not found")
-    elif not guest_key or cart.guest_key != guest_key:
-        raise HTTPException(status_code=404, detail="Cart item not found")
-    quantity = int(payload.get("quantity", 0))
+    return item
+
+
+@app.patch("/api/v1/cart/items/{item_id}")
+def update_cart_item(
+    item_id: int,
+    payload: CartItemUpdate,
+    guest_key: str = Header(default="", alias="X-Guest-Key"),
+    session_cookie: str | None = Cookie(default=None, alias="ak_session"),
+    db: Session = Depends(get_db),
+):
+    item = owned_cart_item(item_id, guest_key, session_cookie, db)
     product = db.get(Product, item.product_id)
-    if quantity < 1:
-        raise HTTPException(status_code=422, detail="Quantity must be at least one")
-    if quantity > product.stock - product.reserved:
+    if not product or product.status != "published" or payload.quantity > product.stock - product.reserved:
         raise HTTPException(status_code=409, detail="Insufficient stock")
-    item.quantity = quantity
+    item.quantity = payload.quantity
     db.commit()
     return {"id": item.id, "quantity": item.quantity}
 
 
 @app.delete("/api/v1/cart/items/{item_id}")
-def delete_cart_item(item_id: int, authorization: str = Header(default=""), guest_key: str = Header(default="", alias="X-Guest-Key"), db: Session = Depends(get_db)):
-    item = db.get(CartItem, item_id)
-    if not item:
-        raise HTTPException(status_code=404, detail="Cart item not found")
-    cart = db.get(Cart, item.cart_id)
-    if authorization.startswith("Bearer "):
-        try:
-            user_id = int(decode_session_token(authorization[7:])["sub"])
-        except (JWTError, ValueError, KeyError):
-            raise HTTPException(status_code=401, detail="Invalid session")
-        if cart.user_id != user_id and not (cart.user_id is None and guest_key and cart.guest_key == guest_key):
-            raise HTTPException(status_code=404, detail="Cart item not found")
-    elif not guest_key or cart.guest_key != guest_key:
-        raise HTTPException(status_code=404, detail="Cart item not found")
+def delete_cart_item(
+    item_id: int,
+    guest_key: str = Header(default="", alias="X-Guest-Key"),
+    session_cookie: str | None = Cookie(default=None, alias="ak_session"),
+    db: Session = Depends(get_db),
+):
+    item = owned_cart_item(item_id, guest_key, session_cookie, db)
     db.delete(item)
     db.commit()
     return {"message": "Removed from cart"}
 
 
 @app.post("/api/v1/checkout/place-order")
-def place_order(payload: dict, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def place_order(payload: CheckoutRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if user.role != "customer":
+        raise HTTPException(status_code=403, detail="Customer access required")
     if not user.phone:
         raise HTTPException(status_code=422, detail="Mobile number is required")
-    address = db.get(Address, int(payload["address_id"]))
-    if not address or address.user_id != user.id:
-        raise HTTPException(status_code=422, detail="Valid delivery address is required")
-    key = payload.get("idempotency_key") or secrets.token_hex(16)
-    existing = db.scalar(select(Order).where(Order.idempotency_key == key))
+
+    # Serialize same-account retries before reading the cart, also on SQLite.
+    db.execute(update(User).where(User.id == user.id).values(is_active=User.is_active))
+    fingerprint = hashlib.sha256(payload.model_dump_json(exclude={"idempotency_key"}).encode()).hexdigest()
+    existing = db.scalar(select(Order).where(Order.user_id == user.id, Order.idempotency_key == payload.idempotency_key))
     if existing:
-        return {"id": existing.id, "order_number": existing.order_number, "status": existing.status}
+        if existing.request_fingerprint != fingerprint:
+            raise HTTPException(status_code=409, detail="This checkout key belongs to a different order")
+        return checkout_result(existing)
+
+    address = db.scalar(select(Address).where(Address.id == payload.address_id, Address.user_id == user.id))
+    if not address:
+        raise HTTPException(status_code=422, detail="Valid delivery address is required")
     cart = db.scalar(select(Cart).where(Cart.user_id == user.id))
-    if not cart:
-        raise HTTPException(status_code=409, detail="Cart is empty")
-    cart_items = db.scalars(select(CartItem).where(CartItem.cart_id == cart.id)).all()
+    cart_items = db.scalars(
+        select(CartItem).where(CartItem.cart_id == cart.id).order_by(CartItem.product_id).with_for_update()
+    ).all() if cart else []
     if not cart_items:
         raise HTTPException(status_code=409, detail="Cart is empty")
+    quantities = {item.product_id: item.quantity for item in cart_items}
+    if quantities != {item.product_id: item.quantity for item in payload.items}:
+        raise HTTPException(status_code=409, detail="Cart changed before checkout")
+    products = db.scalars(
+        select(Product).where(Product.id.in_(quantities)).order_by(Product.id).with_for_update()
+    ).all()
+    if len(products) != len(quantities):
+        raise HTTPException(status_code=409, detail="Stock changed before checkout")
     subtotal = 0
-    item_data = []
-    for ci in cart_items:
-        product = db.get(Product, ci.product_id)
-        available = product.stock - product.reserved
-        if not product or product.status != "published" or ci.quantity > available:
+    for product in products:
+        quantity = quantities[product.id]
+        if product.status != "published" or quantity > product.stock - product.reserved:
             raise HTTPException(status_code=409, detail="Stock changed before checkout")
-        subtotal += product.price_paise * ci.quantity
-        product.reserved += ci.quantity
-        item_data.append((product, ci.quantity))
-    delivery_fee = 0
-    order = Order(order_number=f"AK{datetime.utcnow().strftime('%y%m%d')}{secrets.randbelow(10000):04d}", user_id=user.id, address_id=address.id, subtotal_paise=subtotal, delivery_fee_paise=delivery_fee, total_paise=subtotal+delivery_fee, idempotency_key=key)
+        subtotal += product.price_paise * quantity
+    quote = delivery_quote(db, address.village, address.pin_code, subtotal, lock=True)
+    snapshot_fields = (
+        "recipient_name", "recipient_phone", "village", "mohalla", "landmark", "district", "state",
+        "pin_code", "latitude", "longitude", "instructions", "label",
+    )
+    order = Order(
+        order_number=f"AK{datetime.utcnow():%y%m%d}{secrets.token_hex(8).upper()}",
+        user_id=user.id, address_id=address.id, subtotal_paise=subtotal,
+        delivery_fee_paise=quote["delivery_fee_paise"], total_paise=quote["total_paise"],
+        delivery_date=quote["delivery_date"], idempotency_key=payload.idempotency_key,
+        request_fingerprint=fingerprint,
+        address_snapshot=json.dumps({field: getattr(address, field) for field in snapshot_fields}, ensure_ascii=False),
+    )
     db.add(order)
     db.flush()
-    for product, quantity in item_data:
-        db.add(OrderItem(order_id=order.id, product_id=product.id, name_snapshot=product.name_hi if user.locale == "hi" else product.name_en, unit_price_paise=product.price_paise, quantity=quantity))
-    for ci in cart_items:
-        db.delete(ci)
+    for product in products:
+        quantity = quantities[product.id]
+        product.reserved += quantity
+        db.add(OrderItem(
+            order_id=order.id, product_id=product.id, quantity=quantity, unit_price_paise=product.price_paise,
+            name_snapshot=product.name_hi if user.locale == "hi" else product.name_en,
+        ))
+        db.add(InventoryReservation(order_id=order.id, product_id=product.id, quantity=quantity))
+    db.add(OrderStatusHistory(order_id=order.id, new_status="PLACED", actor_user_id=user.id))
+    for item in cart_items:
+        db.delete(item)
     db.commit()
-    db.refresh(order)
-    return {"id": order.id, "order_number": order.order_number, "status": order.status, "total_paise": order.total_paise}
+    return checkout_result(order)
+
+
+def checkout_result(order: Order) -> dict:
+    return {
+        "id": order.id, "order_number": order.order_number, "status": order.status,
+        "subtotal_paise": order.subtotal_paise, "delivery_fee_paise": order.delivery_fee_paise,
+        "total_paise": order.total_paise, "delivery_date": order.delivery_date,
+    }
 
 
 @app.get("/api/v1/orders")
@@ -701,39 +725,85 @@ def list_orders(user: User = Depends(current_user), db: Session = Depends(get_db
     return [{"id": r.id, "order_number": r.order_number, "status": r.status, "payment_status": r.payment_status, "total_paise": r.total_paise, "created_at": r.created_at.isoformat()} for r in rows]
 
 
+ORDER_TRANSITIONS = {
+    "PLACED": {"CONFIRMED", "CANCELLED"},
+    "CONFIRMED": {"PACKING", "CANCELLED"},
+    "PACKING": {"READY_FOR_DELIVERY", "CANCELLED"},
+    "READY_FOR_DELIVERY": {"OUT_FOR_DELIVERY", "CANCELLED"},
+    "OUT_FOR_DELIVERY": {"DELIVERED", "DELIVERY_FAILED"},
+    "DELIVERY_FAILED": {"RESCHEDULED", "CANCELLED"},
+    "RESCHEDULED": {"READY_FOR_DELIVERY", "CANCELLED"},
+}
+
+
 @app.post("/api/v1/admin/orders/{order_id}/status")
-def change_order_status(order_id: int, payload: dict, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
-    order = db.get(Order, order_id)
+def change_order_status(order_id: int, payload: OrderStatusUpdate, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
-    allowed = {"PLACED","CONFIRMED","PACKING","READY_FOR_DELIVERY","OUT_FOR_DELIVERY","DELIVERED","CANCELLED","DELIVERY_FAILED","RESCHEDULED"}
-    status = payload["status"]
-    if status not in allowed:
-        raise HTTPException(status_code=422, detail="Invalid status")
-    order.status = status
-    if status == "DELIVERED":
+    previous = order.status
+    status = payload.status
+    if status == previous:
+        return {"id": order.id, "status": previous}
+    if status not in ORDER_TRANSITIONS.get(previous, ()):
+        raise HTTPException(status_code=409, detail="Invalid order status transition")
+    if status in {"DELIVERED", "CANCELLED"}:
+        reservations = db.scalars(
+            select(InventoryReservation)
+            .where(InventoryReservation.order_id == order.id, InventoryReservation.active.is_(True))
+            .order_by(InventoryReservation.product_id)
+            .with_for_update()
+        ).all()
         items = db.scalars(select(OrderItem).where(OrderItem.order_id == order.id)).all()
-        for oi in items:
-            product = db.get(Product, oi.product_id)
-            if product.reserved >= oi.quantity:
-                product.reserved -= oi.quantity
-                product.stock -= oi.quantity
+        if not reservations or {r.product_id: r.quantity for r in reservations} != {i.product_id: i.quantity for i in items}:
+            raise HTTPException(status_code=409, detail="Order has no matching inventory reservation")
+        for reservation in reservations:
+            product = db.scalar(select(Product).where(Product.id == reservation.product_id).with_for_update())
+            if not product or product.reserved < reservation.quantity:
+                raise HTTPException(status_code=409, detail="Inventory reservation is inconsistent")
+            product.reserved -= reservation.quantity
+            reservation.active = False
+            reservation.settled_at = datetime.utcnow()
+            if status == "DELIVERED":
+                product.stock -= reservation.quantity
+                db.add(InventoryMovement(
+                    product_id=product.id, actor_user_id=admin.id, movement_type="fulfilment",
+                    quantity_delta=-reservation.quantity, reference=order.order_number,
+                ))
+    order.status = status
+    db.add(OrderStatusHistory(
+        order_id=order.id, previous_status=previous, new_status=status, actor_user_id=admin.id, note=payload.note,
+    ))
     db.commit()
     return {"id": order.id, "status": order.status}
 
 
 @app.post("/api/v1/admin/orders/{order_id}/payments")
-def record_payment(order_id: int, payload: dict, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
-    order = db.get(Order, order_id)
+def record_payment(order_id: int, payload: PaymentCreate, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
-    amount = int(payload["amount_paise"])
-    method = payload.get("method", "cash")
-    db.add(Payment(order_id=order.id, method=method, amount_paise=amount, reference=payload.get("reference"), status="CONFIRMED"))
-    db.flush()
-    paid = sum(p.amount_paise for p in db.scalars(select(Payment).where(Payment.order_id == order.id)).all())
-    order.payment_status = "PAID" if paid >= order.total_paise else "PARTIALLY_PAID"
-    db.commit()
+    payments = db.scalars(select(Payment).where(Payment.order_id == order.id, Payment.status == "CONFIRMED")).all()
+    paid = sum(-payment.amount_paise if payment.kind == "REFUND" else payment.amount_paise for payment in payments)
+    existing = db.scalar(select(Payment).where(Payment.order_id == order.id, Payment.operation_key == payload.operation_key))
+    if existing:
+        if (
+            existing.kind != "RECEIPT" or existing.status != "CONFIRMED"
+            or existing.amount_paise != payload.amount_paise or existing.method != payload.method
+            or existing.reference != payload.reference
+        ):
+            raise HTTPException(status_code=409, detail="This payment key belongs to a different operation")
+    else:
+        if order.status == "CANCELLED" or payload.amount_paise > order.total_paise - paid:
+            raise HTTPException(status_code=409, detail="Payment exceeds the collectible balance")
+        db.add(Payment(
+            order_id=order.id, method=payload.method, amount_paise=payload.amount_paise,
+            reference=payload.reference, kind="RECEIPT", status="CONFIRMED",
+            actor_user_id=admin.id, operation_key=payload.operation_key,
+        ))
+        paid += payload.amount_paise
+        order.payment_status = "PAID" if paid == order.total_paise else "PARTIALLY_PAID"
+        db.commit()
     return {"order_id": order.id, "payment_status": order.payment_status, "paid_paise": paid}
 
 

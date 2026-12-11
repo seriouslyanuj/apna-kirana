@@ -1,5 +1,7 @@
 # Apna Kirana independent audit
 
+The findings below describe the 5 December snapshot. The [11 December takeover report](CODEX_TAKEOVER.md) and [bug tracker](BUG_TRACKER.md) record subsequent implementation and verification.
+
 **5 December 2026 · Local Windows workspace · Release verdict: hold public deployment**
 
 The implementation is an early storefront and API prototype. A synthetic customer completed a single checkout against disposable SQLite, with stock reserved and payment pending. The owner cannot complete the product intake, physical sale, packing, delivery and settlement workflow through the UI. The public deployment configuration would expose development authentication. The reservation and order lifecycle also lack the safeguards required for real inventory.
