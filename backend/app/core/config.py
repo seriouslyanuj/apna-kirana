@@ -1,4 +1,5 @@
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy.engine import URL, make_url
@@ -25,6 +26,16 @@ class Settings(BaseSettings):
     mysql_user: str = "apna"
     mysql_password: str = ""
     dev_login_enabled: bool = False
+    google_client_id: str = ""
+    google_client_secret: str = ""
+    google_redirect_uri: str = "http://localhost:8000/api/v1/auth/google/callback"
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from_email: str = ""
+    smtp_use_tls: bool = True
+    email_notifications_enabled: bool = False
     business_timezone: str = "Asia/Kolkata"
     default_locale: str = "hi"
     session_expiry: int = 604800
@@ -43,6 +54,31 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.app_env.lower() in {"production", "prod"}
+
+    @property
+    def dev_login_available(self) -> bool:
+        return self.app_env.strip().lower() in {"development", "dev"} and self.dev_login_enabled
+
+    @property
+    def google_login_available(self) -> bool:
+        callback = urlsplit(self.google_redirect_uri)
+        frontend = urlsplit(self.frontend_url)
+        return bool(
+            self.google_client_id and self.google_client_secret
+            and callback.scheme == frontend.scheme
+            and callback.hostname and callback.hostname == frontend.hostname
+            and callback.path == "/api/v1/auth/google/callback"
+            and not (callback.username or callback.password or callback.query or callback.fragment)
+            and (callback.scheme == "https" or (callback.scheme == "http" and callback.hostname in {"localhost", "127.0.0.1"}))
+        )
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.is_production or urlsplit(self.frontend_url).scheme == "https"
+
+    @property
+    def email_login_available(self) -> bool:
+        return bool(self.smtp_host and self.smtp_from_email and self.smtp_use_tls and self.smtp_username and self.smtp_password)
 
     @property
     def sqlalchemy_url(self) -> URL:

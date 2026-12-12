@@ -12,6 +12,22 @@ class DevLoginRequest(StrictSchema):
     guest_key: str | None = Field(default=None, min_length=16, max_length=64)
 
 
+class GoogleLoginRequest(StrictSchema):
+    guest_key: str | None = Field(default=None, min_length=16, max_length=64)
+    return_to: Literal["/account", "/account/orders", "/checkout"] | None = None
+
+
+class EmailLoginStart(StrictSchema):
+    email: EmailStr
+    locale: Literal["hi", "en"] = "hi"
+
+
+class EmailLoginVerify(StrictSchema):
+    email: EmailStr
+    code: str = Field(pattern=r"^[0-9]{6}$")
+    guest_key: str | None = Field(default=None, min_length=16, max_length=64)
+
+
 class ProfileUpdate(StrictSchema):
     full_name: str | None = Field(default=None, min_length=2, max_length=255)
     phone: str | None = None
@@ -43,24 +59,30 @@ class CategoryCreate(StrictSchema):
     image_url: str | None = Field(default=None, max_length=500)
 
 
-class ProductCreate(StrictSchema):
+class ProductEdit(StrictSchema):
     name_en: str = Field(min_length=1, max_length=255)
     name_hi: str | None = Field(default=None, max_length=255)
     slug: str | None = Field(default=None, min_length=1, max_length=255)
     category_id: int = Field(gt=0)
     brand: str | None = Field(default=None, max_length=255)
+    search_aliases: str | None = Field(default=None, max_length=500)
+    description_en: str | None = Field(default=None, max_length=2000)
+    description_hi: str | None = Field(default=None, max_length=2000)
     pack_size: str = Field(min_length=1, max_length=64)
     unit: Literal["piece", "packet", "bottle", "box", "dozen", "g", "kg", "ml", "litre"]
     price_paise: int = Field(ge=0)
     mrp_paise: int | None = Field(default=None, ge=0)
     purchase_cost_paise: int | None = Field(default=None, ge=0)
-    stock: int = Field(ge=0)
     low_stock_threshold: int = Field(default=5, ge=0)
     sku: str | None = Field(default=None, max_length=64)
     barcode: str | None = Field(default=None, max_length=64)
     image_url: str | None = Field(default=None, max_length=500)
     status: Literal["draft", "published"] = "draft"
     is_featured: bool = False
+
+
+class ProductCreate(ProductEdit):
+    stock: int = Field(ge=0)
 
 
 class CartItemCreate(StrictSchema):
@@ -109,10 +131,21 @@ class CheckoutLine(StrictSchema):
     quantity: int = Field(gt=0, le=10000)
 
 
+class CheckoutQuote(StrictSchema):
+    subtotal_paise: int = Field(ge=0)
+    delivery_fee_paise: int = Field(ge=0)
+    total_paise: int = Field(ge=0)
+    delivery_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+    delivery_start_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+    delivery_end_time: str = Field(pattern=r"^\d{2}:\d{2}$")
+    unit_prices: dict[int, int] | None = None
+
+
 class CheckoutRequest(StrictSchema):
     address_id: int = Field(gt=0)
     idempotency_key: str = Field(min_length=16, max_length=64)
     items: list[CheckoutLine] = Field(min_length=1, max_length=100)
+    expected_quote: CheckoutQuote | None = None
 
     @field_validator("items")
     @classmethod
@@ -129,6 +162,7 @@ class InventoryAdjustment(StrictSchema):
     product_id: int = Field(gt=0)
     quantity: int = Field(gt=0)
     reason: Literal["sale", "restock", "adjustment", "damaged", "expired"]
+    operation_key: str | None = Field(default=None, min_length=16, max_length=64)
 
 
 class OrderStatusUpdate(StrictSchema):
@@ -153,6 +187,10 @@ class RefundCreate(StrictSchema):
 
 class DeliveryBatchCreate(StrictSchema):
     delivery_date: str = Field(pattern=r"^\d{4}-\d{2}-\d{2}$")
+
+
+class DeliverySequence(StrictSchema):
+    order_ids: list[int] = Field(min_length=1, max_length=10000)
 
 
 class DeliveryFailure(StrictSchema):

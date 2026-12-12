@@ -13,6 +13,7 @@ dependencies = [
   "alembic",
   "pydantic-settings",
   "python-jose",
+  "httpx",
   "python-multipart",
   "PyMySQL[rsa]",
   "tzdata; platform_system == 'Windows'",
@@ -21,7 +22,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "httpx"]
+test = ["pytest"]
+browser = ["pytest", "playwright"]
 
 [tool.setuptools.packages.find]
 include = ["app", "app.*"]

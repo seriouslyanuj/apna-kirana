@@ -2,6 +2,26 @@
 
 **11 December 2026 · Bug-fixing phase · `dev` at `b3d63fa`**
 
+## Google sign-in
+
+Implemented the Google authorization-code flow with PKCE, one-time browser-bound state, verified ID tokens, a permanent Google subject binding, and the existing revocable session cookie. Customer carts merge after sign-in. Existing accounts are not linked just because email matches. The local configuration and owner provisioning steps are in [README.md](../README.md#google-sign-in-for-local-development).
+
+All 29 backend tests passed on disposable SQLite and MySQL 9.1. Alembic upgrade, rollback to the preceding revision, re-upgrade and schema comparison passed on both. Chrome passed the mocked Google redirect, session cookie and guest cart transfer. The callback code was absent from Uvicorn access logs. The frontend build passed, with six existing lint warnings. Live Google sign-in still needs the local OAuth client configuration and a manual consent pass. SMTP and email OTP remain pending.
+
+The local OAuth client was subsequently configured. A Google-shaped token exchange reproduced the live sign-in failure because JWT verification did not receive the accompanying access token for the signed `at_hash` claim. The verifier now checks the token pair, and the regression tests cover both a matching and a mismatched hash. The suite passed 30 tests on isolated SQLite. The live retry still needs confirmation.
+
+On 12 December, the user confirmed Google sign-in on local MySQL after revision `0002_google_login` was applied. The account menu and profile page now show verified session details. The [frontend audit](FRONTEND_AUDIT.md) records the browser verification and the open customer and owner workflows.
+
+Follow-up Chrome checks verified icons and accessible names, desktop hover and Escape, touch portrait, profile wrapping, role-specific links, retry after a session-load error and profile removal at sign-out. Short landscape, search focus, page language, image fallbacks and other open UI defects are tracked in the [non-functional audit](FRONTEND_AUDIT.md#non-functional-browser-checks) and [UI fix plan](UI_FIX_PLAN.md#non-functional-release-checks). Signed-in responses used synthetic profiles. Physical Android, TalkBack, browser zoom, full contrast and throttled performance are pending.
+
+## Frontend and owner workflows · 12 December 2026
+
+- Fixed the account panel in short landscape, focus styling in search, localized page language and navigation label, broken product photos, language control size, tab branding and sign-out routing. Added a desktop Cart count and restored the original Figma category illustrations. Added search aliases and pagination, customer profile and saved address editing, and separate quote and order placement. Order details retain the delivery window and recover a lost placement response using the same order key after reload.
+- Implemented owner category and catalogue editing, product photo uploads, restock and shop sale, packing, batch selection by delivery date, manual stop order, dispatch and close, and cash and UPI receipts, refunds and reconciliation. Added opt-in SMTP email OTP and queued order notifications. Verified OTP expiry, retry cap and single use, and a recoverable notification failure with simulated mail.
+- Backend suite passed 33 tests on disposable SQLite and 33 on disposable MySQL 9.1. MySQL fresh upgrade, schema comparison, downgrade to `0002_google_login` and re-upgrade passed. Local development MySQL advanced to `0007_email_notifications`. The product, user and order counts matched before and after migration. The development API was restarted and no test records were written to the local shop schema.
+- Frontend type checking, production build, lint and five Chrome Playwright scenarios passed. Tests covered desktop, tablet, narrow portrait and short landscape, the email verification screen, and a seeded owner and customer journey through upload, restock/sale, guest merge, GPS denial, map pin selection with fixture tiles, quote review, checkout recovery after reload, receipts, UPI collection/refund, dispatch, close-out and reconciliation. The live MySQL-backed storefront served all 22 category illustrations without horizontal overflow at 320, 390, 768 and 1440 px. The remote CI run remains pending.
+- Lot/expiry stock tracking and rescheduling a failed stop into a later batch remain open. Real Android, TalkBack, browser zoom, slow networks, full contrast, a live map provider, SMTP mail and OCI preproduction still require environment verification. The local browser suite uses fixtures and does not send real email.
+
 ## MySQL transition · 11 December 2026
 
 - MySQL is the default for local development, Compose and CI. This user-approved change supersedes the PostgreSQL target in the original handoff. MySQL 9.1.0 on Windows was verified with InnoDB and `utf8mb4`. Compose and CI configure MySQL 8.4.

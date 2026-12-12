@@ -40,4 +40,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
-      - run: cd frontend && npm ci && npm run build
+      - run: cd frontend && npm ci && npm run lint && npm run build
+      - run: python -m pip install './backend[browser]'
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest e2e

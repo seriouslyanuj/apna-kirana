@@ -1,5 +1,6 @@
 import argparse
 from datetime import datetime
+from time import sleep
 
 from sqlalchemy import select, update
 
@@ -13,10 +14,24 @@ def main() -> None:
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("seed-categories")
     commands.add_parser("seed-demo")
+    mail = commands.add_parser("send-notifications")
+    mail.add_argument("--watch", action="store_true")
     admin = commands.add_parser("create-admin")
     admin.add_argument("email")
     admin.add_argument("--name", default="Store Owner")
     args = parser.parse_args()
+
+    if args.command == "send-notifications":
+        from app.core.config import settings
+        from app.core.notifications import deliver_next
+
+        if not settings.email_notifications_enabled or not settings.email_login_available:
+            parser.error("Enable email notifications and configure authenticated SMTP over TLS first.")
+        while True:
+            if not deliver_next():
+                if not args.watch:
+                    return
+                sleep(5)
 
     with SessionLocal() as db:
         if args.command == "seed-categories":

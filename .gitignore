@@ -11,3 +11,4 @@ uploads/
 .pytest_cache/
 .coverage
 .DS_Store
+oauth settings/
