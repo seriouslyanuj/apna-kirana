@@ -1,0 +1,10 @@
+# Apna Kirana project instructions
+
+Apna Kirana is a bilingual, mobile-first grocery storefront and owner portal for one physical shop. Codex is the primary development agent. The historical reviewer instructions under `docs/chat-handoff/` describe the original handoff. Use that directory for business requirements and the current source, [progress](docs/PROGRESS.md) and [bug tracker](docs/BUG_TRACKER.md) for implementation status.
+
+- Develop on `dev`. Release flow is `dev` → `preprod` → `main`. Preserve existing changes, inspect Git status and diffs before editing, and obtain approval before commits, pushes, promotions, releases or deployments. Avoid force-pushes, history rewrites and destructive operations.
+- Keep the React/TypeScript/Vite frontend and FastAPI/SQLAlchemy backend. MySQL is the current development and deployment database, with SQLite for lightweight tests. Use Alembic for schema changes and verify migration compatibility with existing data. Avoid resetting persistent databases or volumes.
+- Preserve guest browsing and cart, customer/owner separation, Hindi and English, rural address fallback, configurable delivery after shop closing and owner-recorded cash/UPI. Payment status is independent of delivery. Use integer paise and exact quantities. Keep stock changes transactional and settle the reservation for the specific order.
+- Enforce authorization and input validation server-side. Keep development login explicitly opted in and customer-only. Protect secrets, sessions, address and location data. Use disposable test databases and synthetic data.
+- From `backend/`, run `python -m pytest` with the project test dependencies. Verify migrations with `python -m alembic upgrade head` against a disposable database. From `frontend/`, run `npm ci`, `npm run lint` and `npm run build` as appropriate. For UI changes, preserve Figma intent and test relevant mobile, tablet and desktop viewports.
+- A fix is verified when its regression check passes and the affected workflow has been exercised. Record actual results and remaining limits in the progress and bug tracker, and preserve historical audit evidence.

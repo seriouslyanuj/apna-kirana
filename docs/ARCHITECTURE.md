@@ -2,7 +2,7 @@
 
 ## Runtime
 
-The application is a monorepo with a React/Vite frontend and FastAPI backend. SQLite is the development fallback. PostgreSQL is the production database.
+The application is a monorepo with a React/Vite frontend and FastAPI backend. MySQL is the development and deployment database. SQLite remains available for isolated tests.
 
 ## Backend boundaries
 
@@ -24,4 +24,4 @@ Production authentication should use verified Google OIDC or six-digit email OTP
 
 ## Inventory
 
-Available stock is calculated as sellable stock minus active reservations. Checkout reserves stock atomically. Fulfilment deducts physical stock without releasing a reservation twice. A database transaction and row-level locking are required for strict PostgreSQL concurrency.
+Available stock is calculated as sellable stock minus active reservations. Checkout reserves stock atomically. Fulfilment deducts physical stock and settles its order's reservation. The MySQL engine uses READ COMMITTED, and checkout locks product rows in ID order and locks the store settings row for delivery capacity.
