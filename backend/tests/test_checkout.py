@@ -137,11 +137,11 @@ def test_notification_retries_without_replacing_order(customer_checkout, isolate
 @pytest.fixture
 def owner_session(isolated_database):
     with isolated_database() as db:
-        admin = User(email="owner@example.com", role="admin")
-        db.add(admin)
+        shopkeeper = User(email="owner@example.com", role="shopkeeper")
+        db.add(shopkeeper)
         db.flush()
         cookies = Response()
-        issue_session(admin, db, cookies)
+        issue_session(shopkeeper, db, cookies)
 
     with TestClient(app) as owner:
         for header, value in cookies.raw_headers:
@@ -158,7 +158,7 @@ def test_order_settles_its_reservation_only_once(customer_checkout, isolated_dat
     assert placed.status_code == 200
     order_id = placed.json()["id"]
     owner, csrf = owner_session
-    path = f"/api/v1/admin/orders/{order_id}/status"
+    path = f"/api/v1/shopkeeper/orders/{order_id}/status"
     assert owner.post(path, json={"status": "DELIVERED"}, headers=csrf).status_code == 409
     if terminal == "DELIVERED":
         for status in ("CONFIRMED", "PACKING", "READY_FOR_DELIVERY", "OUT_FOR_DELIVERY"):
@@ -181,7 +181,7 @@ def test_payment_recording_is_idempotent_and_separate_from_delivery(customer_che
     assert placed.status_code == 200
     order = placed.json()
     owner, csrf = owner_session
-    path = f"/api/v1/admin/orders/{order['id']}/payments"
+    path = f"/api/v1/shopkeeper/orders/{order['id']}/payments"
     first = {"operation_key": uuid4().hex, "amount_paise": 100, "method": "cash"}
     for _ in range(2):
         receipt = owner.post(path, json=first, headers=csrf)

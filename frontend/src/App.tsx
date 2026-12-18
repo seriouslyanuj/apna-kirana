@@ -4,6 +4,7 @@ import { Search, ShoppingCart, User, Home, Grid3X3, Package, Plus, Minus, ArrowL
 import i18n from 'i18next'
 import { initReactI18next, useTranslation } from 'react-i18next'
 import { create } from 'zustand'
+import { AdminPortal } from './AdminPortal'
 import { OwnerPortal } from './OwnerPortal'
 import './App.css'
 
@@ -18,7 +19,7 @@ const translations = {
     login: 'लॉगिन', email: 'ईमेल', phone: 'मोबाइल नंबर', name: 'पूरा नाम',
     delivery: 'डिलीवरी', manualPay: 'अभी ऑनलाइन भुगतान की ज़रूरत नहीं है। दुकान से फोन पर या डिलीवरी के समय भुगतान कर सकते हैं।',
     empty: 'आपका कार्ट खाली है', addProduct: 'सामान जोड़ें', stock: 'स्टॉक उपलब्ध',
-    adminTitle: 'दुकान प्रबंधन', products: 'सामान', orders: 'ऑर्डर', inventory: 'स्टॉक',
+    adminTitle: 'प्रशासन', shopkeeperTitle: 'दुकान प्रबंधन', products: 'सामान', orders: 'ऑर्डर', inventory: 'स्टॉक',
     deliveryMode: 'डिलीवरी मोड', delivered: 'डिलीवरी पूरी', create: 'नया सामान जोड़ें',
     orderHistory: 'मेरे ऑर्डर', loadingError: 'सामान लोड नहीं हो सका। फिर से कोशिश करें।',
     accountDetails: 'खाते की जानकारी', signOut: 'साइन आउट करें', signOutFailed: 'साइन आउट नहीं हो सका। फिर से कोशिश करें।',
@@ -39,6 +40,7 @@ const translations = {
     instructions: 'डिलीवरी के निर्देश', useLocation: 'मेरी लोकेशन जोड़ें', removeLocation: 'लोकेशन हटाएँ',
     locationAdded: 'लोकेशन जोड़ दी गई है।', locationFailed: 'लोकेशन नहीं मिली। आप पता और पास की पहचान भर सकते हैं।',
     receipt: 'ऑर्डर रसीद', reviewAgain: 'कार्ट और डिलीवरी की जानकारी की दोबारा समीक्षा करें।',
+    receivedAmount: 'प्राप्त राशि', refundedAmount: 'लौटाई गई राशि', adjustedTotal: 'रिफंड के बाद कुल', outstandingAmount: 'बाकी राशि',
     retryPlacement: 'ऑर्डर की पुष्टि नहीं मिली। उसी ऑर्डर को सुरक्षित तरीके से फिर जाँचें।',
     editProfile: 'प्रोफ़ाइल बदलें', save: 'सहेजें', saved: 'सहेज दिया गया।', savedAddresses: 'सहेजे हुए पते',
     defaultAddress: 'मुख्य पता', removeAddress: 'पता हटाएँ', confirmRemoveAddress: 'यह पता हटाएँ?',
@@ -58,7 +60,7 @@ const translations = {
     login: 'Login', email: 'Email', phone: 'Mobile number', name: 'Full name',
     delivery: 'Delivery', manualPay: 'No online payment is required now. The shopkeeper may call or collect payment at delivery.',
     empty: 'Your cart is empty', addProduct: 'Add products', stock: 'in stock',
-    adminTitle: 'Store management', products: 'Products', orders: 'Orders', inventory: 'Inventory',
+    adminTitle: 'Administration', shopkeeperTitle: 'Store management', products: 'Products', orders: 'Orders', inventory: 'Inventory',
     deliveryMode: 'Delivery mode', delivered: 'Mark delivered', create: 'Add product',
     orderHistory: 'My orders', loadingError: 'Could not load products. Please try again.',
     accountDetails: 'Account details', signOut: 'Sign out', signOutFailed: 'Could not sign out. Please try again.',
@@ -79,6 +81,7 @@ const translations = {
     instructions: 'Delivery instructions', useLocation: 'Add my location', removeLocation: 'Remove location',
     locationAdded: 'Location added.', locationFailed: 'Location is unavailable. You can enter your address and a landmark.',
     receipt: 'Order receipt', reviewAgain: 'Review your cart and delivery details again.',
+    receivedAmount: 'Amount received', refundedAmount: 'Amount refunded', adjustedTotal: 'Adjusted total', outstandingAmount: 'Amount due',
     retryPlacement: 'We could not confirm the order. Retry to check the same order safely.',
     editProfile: 'Edit profile', save: 'Save', saved: 'Saved.', savedAddresses: 'Saved addresses',
     defaultAddress: 'Default address', removeAddress: 'Remove address', confirmRemoveAddress: 'Remove this saved address?',
@@ -130,15 +133,30 @@ i18n.use(initReactI18next).init({
   interpolation: { escapeValue: false },
 })
 
-type CartItem = { id: number; product_id: number; name: string; name_en?: string; name_hi?: string; quantity: number; price_paise: number; available: number }
+type CartItem = { id: number; product_id: number; slug?: string; name: string; name_en?: string; name_hi?: string; quantity: number; price_paise: number; available: number; image_url?: string | null }
 type QuotedItem = { product_id: number; name_en: string; name_hi: string; quantity: number; price_paise: number }
 type AddressDraft = { recipient_name: string; recipient_phone: string; village: string; landmark: string | null; pin_code: string | null; instructions: string | null; latitude: number | null; longitude: number | null }
 type AddressOption = AddressDraft & { id: number; label: string; is_default: boolean }
 type Quote = { subtotal_paise: number; delivery_fee_paise: number; total_paise: number; delivery_date: string; delivery_start_time: string; delivery_end_time: string; unit_prices?: Record<number, number> }
 type OrderRequest = { address_id: number; idempotency_key: string; items: { product_id: number; quantity: number }[]; expected_quote: Quote }
 type OrderResult = Omit<Quote, 'delivery_date' | 'delivery_start_time' | 'delivery_end_time'> & { id: number; order_number: string; status: string; delivery_date: string | null; delivery_start_time: string | null; delivery_end_time: string | null }
-type AccountDetails = { id?: number; name: string | null; email: string | null; phone: string | null; phone_verified: boolean; role: 'customer' | 'admin' }
+type OrderBalance = { adjusted_total_paise: number; received_paise: number; refunded_paise: number; outstanding_paise: number }
+type AccountRole = 'customer' | 'shopkeeper' | 'admin'
+type AccountDetails = { id?: number; name: string | null; email: string | null; phone: string | null; phone_verified: boolean; role: AccountRole }
 type Session = { status: 'authenticated'; account: AccountDetails } | { status: 'loading' | 'anonymous' | 'unavailable' }
+const staffPortals = {
+  admin: { path: '/admin', label: 'adminTitle' },
+  shopkeeper: { path: '/shopkeeper', label: 'shopkeeperTitle' },
+} as const
+
+function canUseCart(session: Session) {
+  return session.status === 'anonymous' || (session.status === 'authenticated' && session.account.role === 'customer')
+}
+
+function accountDestination(role: AccountRole, customerPath = '/account') {
+  return role === 'customer' ? customerPath : staffPortals[role].path
+}
+
 type CartStatus = 'loading' | 'ready' | 'error'
 type StoreState = { session: Session; guestKey: string; cart: CartItem[]; subtotal: number; cartStatus: CartStatus; setCart: (items: CartItem[], subtotal: number) => void }
 const useStore = create<StoreState>((set) => ({
@@ -204,10 +222,16 @@ const api = async (path: string, options: RequestInit = {}) => {
   return body
 }
 
+const shopkeeperApi = (path: string, options?: RequestInit) => api(path.replace(/^\/admin\//, '/shopkeeper/'), options)
+
 function setAccount(account: AccountDetails) {
   const mergeCompleted = account.role === 'customer' && Boolean(useStore.getState().guestKey)
   if (mergeCompleted) localStorage.removeItem('ak_guest')
-  useStore.setState(state => ({ session: { status: 'authenticated', account }, guestKey: mergeCompleted ? '' : state.guestKey }))
+  useStore.setState(state => ({
+    session: { status: 'authenticated', account },
+    guestKey: mergeCompleted ? '' : state.guestKey,
+    ...(account.role !== 'customer' && { cart: [], subtotal: 0, cartStatus: 'loading' }),
+  }))
 }
 
 async function loadSession(signal?: AbortSignal) {
@@ -243,6 +267,12 @@ async function addCartProduct(productId: number) {
   await refreshCart()
 }
 
+async function setCartItemQuantity(item: CartItem, quantity: number) {
+  if (quantity < 1) await api(`/cart/items/${item.id}`, { method: 'DELETE' })
+  else await api(`/cart/items/${item.id}`, { method: 'PATCH', body: JSON.stringify({ quantity }) })
+  await refreshCart()
+}
+
 function LanguageToggle() {
   const { t, i18n } = useTranslation()
   const locale = i18n.language
@@ -258,15 +288,16 @@ function Header() {
   const { t } = useTranslation()
   const cart = useStore(s => s.cart)
   const cartStatus = useStore(s => s.cartStatus)
+  const cartAvailable = useStore(s => canUseCart(s.session))
   const count = cart.reduce((total, item) => total + item.quantity, 0)
   return (
     <header className="app-header">
       <Link className="brand" to="/"><span className="brand-mark" aria-hidden="true">अ</span><span><strong>{t('brand')}</strong><small>{t('tagline')}</small></span></Link>
       <div className="header-actions">
-        <NavLink className="icon-button desktop-cart" to="/cart" aria-label={cartStatus === 'ready' ? t('cartCount', { count }) : t('cart')}>
+        {cartAvailable && <NavLink className="icon-button desktop-cart" to="/cart" aria-label={cartStatus === 'ready' ? t('cartCount', { count }) : t('cart')}>
           <ShoppingCart size={20} aria-hidden="true" /><span>{t('cart')}</span>
           {cartStatus === 'ready' && <span className="cart-count" aria-hidden="true">{count}</span>}
-        </NavLink>
+        </NavLink>}
         <LanguageToggle />
         <AccountMenu />
       </div>
@@ -362,9 +393,9 @@ function AccountMenu() {
             <>
               <AccountSummary account={session.account} />
               <Link to="/account" onClick={() => setOpen(false)}>{t('accountDetails')}</Link>
-              {session.account.role === 'admin'
-                ? <Link to="/admin" onClick={() => setOpen(false)}>{t('adminTitle')}</Link>
-                : <Link to="/account/orders" onClick={() => setOpen(false)}>{t('orderHistory')}</Link>}
+              {session.account.role === 'customer'
+                ? <Link to="/account/orders" onClick={() => setOpen(false)}>{t('orderHistory')}</Link>
+                : <Link to={staffPortals[session.account.role].path} onClick={() => setOpen(false)}>{t(staffPortals[session.account.role].label)}</Link>}
               {signOutFailed && <p className="error-message" role="alert">{t('signOutFailed')}</p>}
               <button type="button" disabled={signingOut} onClick={signOut}>{t('signOut')}</button>
             </>
@@ -377,7 +408,18 @@ function AccountMenu() {
 
 function BottomNav() {
   const { t } = useTranslation()
-  return <nav className="bottom-nav" aria-label={t('navigation')}><NavLink to="/" end><Home size={21} aria-hidden="true"/><span>{t('home')}</span></NavLink><NavLink to="/categories"><Grid3X3 size={21} aria-hidden="true"/><span>{t('categories')}</span></NavLink><NavLink to="/cart"><ShoppingCart size={21} aria-hidden="true"/><span>{t('cart')}</span></NavLink><NavLink to="/account/orders"><Package size={21} aria-hidden="true"/><span>{t('orderHistory')}</span></NavLink><NavLink to="/account" end><User size={21} aria-hidden="true"/><span>{t('account')}</span></NavLink></nav>
+  const session = useStore(s => s.session)
+  const portal = session.status === 'authenticated' && session.account.role !== 'customer' ? staffPortals[session.account.role] : null
+  return <nav className="bottom-nav" aria-label={t('navigation')}>
+    <NavLink to="/" end><Home size={21} aria-hidden="true" /><span>{t('home')}</span></NavLink>
+    <NavLink to="/categories"><Grid3X3 size={21} aria-hidden="true" /><span>{t('categories')}</span></NavLink>
+    {canUseCart(session) && <>
+      <NavLink to="/cart"><ShoppingCart size={21} aria-hidden="true" /><span>{t('cart')}</span></NavLink>
+      <NavLink to="/account/orders"><Package size={21} aria-hidden="true" /><span>{t('orderHistory')}</span></NavLink>
+    </>}
+    {portal && <NavLink to={portal.path}><Package size={21} aria-hidden="true" /><span>{t(portal.label)}</span></NavLink>}
+    <NavLink to="/account" end><User size={21} aria-hidden="true" /><span>{t('account')}</span></NavLink>
+  </nav>
 }
 
 type Category = { id: number; slug: string; name_hi: string; name_en: string; is_featured: boolean; image_url?: string | null }
@@ -412,27 +454,47 @@ function StorefrontStatus({ loading, error, retry }: { loading: boolean; error?:
 
 function ProductGrid({ products }: { products: CatalogueItem[] }) {
   const { t, i18n } = useTranslation()
-  const [pending, setPending] = useState(false)
+  const cartAvailable = useStore(s => canUseCart(s.session))
+  const cart = useStore(s => s.cart)
+  const [pendingId, setPendingId] = useState<number | null>(null)
   const [added, setAdded] = useState('')
   const [error, setError] = useState('')
   const add = async (item: CatalogueItem, name: string) => {
-    setPending(true)
+    setPendingId(item.id)
     setError('')
     setAdded('')
     try {
       await addCartProduct(item.id)
       setAdded(name)
-    } catch (err) { setError((err as Error).message) } finally { setPending(false) }
+    } catch (err) { setError((err as Error).message) } finally { setPendingId(null) }
+  }
+  const updateQty = async (cartItem: CartItem, quantity: number) => {
+    setPendingId(cartItem.product_id)
+    setError('')
+    setAdded('')
+    try {
+      await setCartItemQuantity(cartItem, quantity)
+    } catch (err) { setError((err as Error).message) } finally { setPendingId(null) }
   }
   return <>
     {error && <p className="error-message" role="alert">{error}</p>}
     {added && <p className="notice" role="status">{i18n.language === 'hi' ? added + ' कार्ट में जोड़ दिया गया।' : added + ' added to cart.'}</p>}
     <div className="product-grid">{products.map(item => {
       const name = i18n.language === 'hi' ? item.name_hi : item.name_en
+      const cartItem = cart.find(entry => entry.product_id === item.id)
+      const isPending = pendingId === item.id
       return <article className="product-card" key={item.id}>
         <Link to={'/products/' + item.slug} className="product-image" aria-label={name}><ProductArtwork src={item.image_url} lazy /></Link>
-        <div className="product-copy"><h3><Link to={'/products/' + item.slug}>{name}</Link></h3><p>{item.pack_size} {item.unit}</p><strong>₹{(item.price_paise / 100).toFixed(2)}</strong><small>{item.stock ? item.stock + ' ' + t('stock') : t('outOfStock')}</small></div>
-        <button type="button" className="add-button" onClick={() => void add(item, name)} disabled={item.stock < 1 || pending}><Plus size={17} aria-hidden="true" />{t('add')}</button>
+        <div className={cartAvailable ? 'product-copy' : 'product-copy product-copy-readonly'}><h3><Link to={'/products/' + item.slug}>{name}</Link></h3><p>{item.pack_size} {item.unit}</p><strong>₹{(item.price_paise / 100).toFixed(2)}</strong><small>{item.stock ? item.stock + ' ' + t('stock') : t('outOfStock')}</small></div>
+        {cartAvailable && (cartItem ? (
+          <div className="card-quantity" role="group" aria-label={t('cartCount', { count: cartItem.quantity })}>
+            <button type="button" aria-label={t('decrease', { name })} disabled={isPending} onClick={() => void updateQty(cartItem, cartItem.quantity - 1)}><Minus size={16} aria-hidden="true" /></button>
+            <span aria-live="polite">{cartItem.quantity}</span>
+            <button type="button" aria-label={t('increase', { name })} disabled={isPending || cartItem.quantity >= Math.min(item.stock, cartItem.available)} onClick={() => void updateQty(cartItem, cartItem.quantity + 1)}><Plus size={16} aria-hidden="true" /></button>
+          </div>
+        ) : (
+          <button type="button" className="add-button" onClick={() => void add(item, name)} disabled={item.stock < 1 || isPending}><Plus size={17} aria-hidden="true" />{t('add')}</button>
+        ))}
       </article>
     })}</div>
   </>
@@ -460,6 +522,16 @@ function CatalogueResults({ search, category }: { search?: string; category?: st
   </>
 }
 
+function formatTime12Hour(value: string) {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value.trim())
+  if (!match) return value
+  const hours = Number(match[1])
+  const minutes = match[2]
+  const period = hours >= 12 ? 'PM' : 'AM'
+  const hour12 = hours % 12 || 12
+  return `${hour12}:${minutes} ${period}`
+}
+
 type StorefrontDetails = { shop_phone?: string; shop_village?: string; opening_time?: string; closing_time?: string; order_cutoff_time?: string; online_orders_enabled: boolean }
 
 function HomePage() {
@@ -476,8 +548,8 @@ function HomePage() {
     </section>
     {store.data && <div className="store-details">
       {store.data.shop_village && <span>{store.data.shop_village}</span>}
-      {store.data.opening_time && store.data.closing_time && <span>{t('storeHours')} {store.data.opening_time}–{store.data.closing_time}</span>}
-      {store.data.order_cutoff_time && <span>{t('orderCutoff')} {store.data.order_cutoff_time}</span>}
+      {store.data.opening_time && store.data.closing_time && <span>{t('storeHours')} {formatTime12Hour(store.data.opening_time)}–{formatTime12Hour(store.data.closing_time)}</span>}
+      {store.data.order_cutoff_time && <span>{t('orderCutoff')} {formatTime12Hour(store.data.order_cutoff_time)}</span>}
       {store.data.shop_phone && <a href={'tel:' + store.data.shop_phone} className="icon-button">{t('contactShop')}</a>}
       {!store.data.online_orders_enabled && <span>{t('ordersPaused')}</span>}
     </div>}
@@ -523,10 +595,13 @@ function CategoryPage() {
 
 function ProductPage() {
   const { i18n, t } = useTranslation()
+  const cartAvailable = useStore(s => canUseCart(s.session))
+  const cart = useStore(s => s.cart)
   const { slug } = useParams()
   const details = useStorefrontRequest<CatalogueItem>('/products/' + encodeURIComponent(slug || ''))
   const [action, setAction] = useState<{ slug: string | undefined; pending?: boolean; error?: string; added?: boolean }>()
   const product = details.data
+  const cartItem = product ? cart.find(entry => entry.product_id === product.id) : undefined
   const current = action?.slug === slug ? action : undefined
   const add = async () => {
     if (!product) return
@@ -534,6 +609,14 @@ function ProductPage() {
     try {
       await addCartProduct(product.id)
       setAction({ slug, added: true })
+    } catch (err) { setAction({ slug, error: (err as Error).message }) }
+  }
+  const updateQty = async (quantity: number) => {
+    if (!cartItem) return
+    setAction({ slug, pending: true })
+    try {
+      await setCartItemQuantity(cartItem, quantity)
+      setAction({ slug })
     } catch (err) { setAction({ slug, error: (err as Error).message }) }
   }
   const name = i18n.language === 'hi' ? product?.name_hi : product?.name_en
@@ -545,7 +628,15 @@ function ProductPage() {
         <h1>{name}</h1><p>{product.pack_size} {product.unit}</p><strong>₹{(product.price_paise / 100).toFixed(2)}</strong>
         <p>{i18n.language === 'hi' ? product.description_hi : product.description_en}</p>
         <p>{product.stock ? product.stock + ' ' + t('stock') : t('outOfStock')}</p>
-        <button className="primary-button" type="button" disabled={product.stock < 1 || current?.pending} onClick={() => void add()}>{t(current?.pending ? 'loading' : 'add')}</button>
+        {cartAvailable && (cartItem ? (
+          <div className="card-quantity card-quantity-inline" role="group" aria-label={t('cartCount', { count: cartItem.quantity })}>
+            <button type="button" aria-label={t('decrease', { name })} disabled={current?.pending} onClick={() => void updateQty(cartItem.quantity - 1)}><Minus size={16} aria-hidden="true" /></button>
+            <span aria-live="polite">{cartItem.quantity}</span>
+            <button type="button" aria-label={t('increase', { name })} disabled={current?.pending || cartItem.quantity >= Math.min(product.stock, cartItem.available)} onClick={() => void updateQty(cartItem.quantity + 1)}><Plus size={16} aria-hidden="true" /></button>
+          </div>
+        ) : (
+          <button className="primary-button" type="button" disabled={product.stock < 1 || current?.pending} onClick={() => void add()}>{t(current?.pending ? 'loading' : 'add')}</button>
+        ))}
         {current?.error && <p className="error-message" role="alert">{current.error}</p>}
         {current?.added && <p className="notice" role="status">{i18n.language === 'hi' ? 'सामान कार्ट में जोड़ दिया गया।' : 'Product added to cart.'}</p>}
       </div>
@@ -584,7 +675,7 @@ function CartPage() {
               const name = (i18n.language === 'hi' ? item.name_hi : item.name_en) || item.name
               return (
                 <div className="cart-row" key={item.id}>
-                  <div className="cart-thumb"><ShoppingCart aria-hidden="true" /></div>
+                  <div className="cart-thumb"><ProductArtwork src={item.image_url} /></div>
                   <div><strong>{name}</strong><p>₹{(item.price_paise / 100).toFixed(2)}</p></div>
                   <div className="quantity">
                     <button type="button" aria-label={t('decrease', { name })} disabled={pending} onClick={() => changeQuantity(item, item.quantity - 1)}><Minus size={16} aria-hidden="true" /></button>
@@ -602,14 +693,15 @@ function CartPage() {
   )
 }
 
-function ProtectedRoute({ children, role }: { children: React.ReactNode; role?: 'customer' | 'admin' }) {
+function ProtectedRoute({ children, role, allowGuest = false }: { children: React.ReactNode; role?: AccountRole; allowGuest?: boolean }) {
   const { t } = useTranslation()
   const session = useStore(s => s.session)
   const { pathname } = useLocation()
   if (session.status === 'loading') return <main><p role="status">{t('loading')}</p></main>
   if (session.status === 'unavailable') return <main><p role="alert">{t('accountLoadFailed')}</p><button className="primary-button" onClick={() => void loadSession()}>{t('retry')}</button></main>
+  if (allowGuest && session.status === 'anonymous') return children
   if (session.status !== 'authenticated') return <Navigate to="/login" state={{ returnTo: pathname }} replace />
-  if (role && role !== session.account.role) return <Navigate to="/account" replace />
+  if (role && role !== session.account.role) return <Navigate to={accountDestination(session.account.role)} replace />
   return children
 }
 
@@ -658,7 +750,7 @@ function LoginPage() {
       if (guestKey) payload.guest_key = guestKey
       const data = await api('/auth/dev-login', { method: 'POST', body: JSON.stringify(payload) })
       await loadSession()
-      navigate(data.user.role === 'admin' ? '/admin' : returnTo, { replace: true })
+      navigate(accountDestination(data.user.role, returnTo), { replace: true })
     } catch (error: any) { setError(error.message) } finally { setPending(false) }
   }
   const sendEmail = async () => {
@@ -676,7 +768,7 @@ function LoginPage() {
       const guestKey = useStore.getState().guestKey
       const result = await api('/auth/email/verify', { method: 'POST', body: JSON.stringify({ email, code, ...(guestKey && { guest_key: guestKey }) }) })
       await loadSession()
-      navigate(result.role === 'admin' ? '/admin' : returnTo, { replace: true })
+      navigate(accountDestination(result.role, returnTo), { replace: true })
     } catch (err) { setError(err instanceof ApiError && err.status === 400 ? t('invalidCode') : (err as Error).message) } finally { setPending(false) }
   }
   const message = error || (googleResult === 'account' ? t('googleAccount') : googleResult === 'failed' ? t('googleFailed') : '')
@@ -789,7 +881,7 @@ function QuoteSummary({ quote }: { quote: Quote | OrderResult }) {
       <div><dt>{t('subtotal')}</dt><dd>₹{(quote.subtotal_paise / 100).toFixed(2)}</dd></div>
       <div><dt>{t('deliveryFee')}</dt><dd>₹{(quote.delivery_fee_paise / 100).toFixed(2)}</dd></div>
       <div><dt>{t('total')}</dt><dd><strong>₹{(quote.total_paise / 100).toFixed(2)}</strong></dd></div>
-      {quote.delivery_date && <div><dt>{t('deliveryDate')}</dt><dd>{quote.delivery_date}{quote.delivery_start_time && quote.delivery_end_time && <> · {quote.delivery_start_time}–{quote.delivery_end_time}</>}</dd></div>}
+      {quote.delivery_date && <div><dt>{t('deliveryDate')}</dt><dd>{quote.delivery_date}{quote.delivery_start_time && quote.delivery_end_time && <> · {formatTime12Hour(quote.delivery_start_time)}–{formatTime12Hour(quote.delivery_end_time)}</>}</dd></div>}
     </dl>
   )
 }
@@ -972,9 +1064,9 @@ function AccountPage() {
       <div className="page-title"><h1>{t('accountDetails')}</h1></div>
       <div className="account-page-card">
         <AccountSummary account={account} />
-        {account.role === 'admin'
-          ? <Link className="primary-button" to="/admin">{t('adminTitle')}</Link>
-          : <Link className="primary-button" to="/account/orders">{t('orderHistory')}</Link>}
+        {account.role === 'customer'
+          ? <Link className="primary-button" to="/account/orders">{t('orderHistory')}</Link>
+          : <Link className="primary-button" to={staffPortals[account.role].path}>{t(staffPortals[account.role].label)}</Link>}
       </div>
       <ProfileEditor account={account} />
       {account.role === 'customer' && <AddressBook account={account} />}
@@ -1093,7 +1185,7 @@ function ReceiptPage() {
   const { id } = useParams()
   const navigate = useNavigate()
   const path = '/orders/' + id
-  const receipt = useStorefrontRequest<OrderResult & { payment_status: string; can_cancel: boolean; address: AddressDraft; items: { id: number; name: string; quantity: number; price_paise: number }[] }>(path)
+  const receipt = useStorefrontRequest<OrderResult & OrderBalance & { payment_status: string; can_cancel: boolean; address: AddressDraft; items: { id: number; name: string; quantity: number; price_paise: number }[] }>(path)
   const order = receipt.data
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
@@ -1122,6 +1214,12 @@ function ReceiptPage() {
         <p>{[order.address.recipient_name, order.address.village, order.address.landmark, order.address.pin_code].filter(Boolean).join(' · ')}</p>
         <ul className="review-items">{order.items.map(item => <li key={item.id}><span>{item.name} × {item.quantity}</span><span>₹{(item.price_paise * item.quantity / 100).toFixed(2)}</span></li>)}</ul>
         <QuoteSummary quote={order} />
+        {order.refunded_paise > 0 && <dl className="quote-summary">
+          <div><dt>{t('receivedAmount')}</dt><dd>₹{(order.received_paise / 100).toFixed(2)}</dd></div>
+          <div><dt>{t('refundedAmount')}</dt><dd>₹{(order.refunded_paise / 100).toFixed(2)}</dd></div>
+          <div><dt>{t('adjustedTotal')}</dt><dd>₹{(order.adjusted_total_paise / 100).toFixed(2)}</dd></div>
+          <div><dt>{t('outstandingAmount')}</dt><dd>₹{(order.outstanding_paise / 100).toFixed(2)}</dd></div>
+        </dl>}
         <button className="primary-button" type="button" disabled={pending} onClick={() => void action('reorder')}>{t('reorder')}</button>
         {order.can_cancel && <button className="icon-button" type="button" disabled={pending} onClick={() => void action('cancel')}>{t('cancelOrder')}</button>}
       </section>}
@@ -1133,7 +1231,7 @@ function PageMetadata() {
   const { t, i18n } = useTranslation()
   const { pathname } = useLocation()
   const section = pathname.split('/')[1]
-  const titles: Record<string, string> = { cart: 'cart', categories: 'categories', products: 'products', login: 'login', 'verify-email': 'login', checkout: 'checkout', account: 'accountDetails', admin: 'adminTitle' }
+  const titles: Record<string, string> = { cart: 'cart', categories: 'categories', products: 'products', login: 'login', 'verify-email': 'login', checkout: 'checkout', account: 'accountDetails', admin: 'adminTitle', shopkeeper: 'shopkeeperTitle' }
   const title = pathname.startsWith('/account/orders/') ? 'receipt' : pathname === '/account/orders' ? 'orderHistory' : titles[section] || 'notFound'
   useEffect(() => {
     document.documentElement.lang = i18n.language
@@ -1155,7 +1253,7 @@ export default function App() {
     return () => controller.abort()
   }, [])
   useEffect(() => {
-    if (session.status === 'loading') return
+    if (!canUseCart(session)) return
     const controller = new AbortController()
     void refreshCart(controller.signal)
     return () => controller.abort()
@@ -1169,14 +1267,15 @@ export default function App() {
         <Route path="/categories" element={<CategoriesPage />} />
         <Route path="/categories/:slug" element={<CategoryPage />} />
         <Route path="/products/:slug" element={<ProductPage />} />
-        <Route path="/cart" element={<CartPage />} />
+        <Route path="/cart" element={<ProtectedRoute role="customer" allowGuest><CartPage /></ProtectedRoute>} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/verify-email" element={<LoginPage />} />
         <Route path="/checkout" element={<ProtectedRoute role="customer"><CheckoutPage /></ProtectedRoute>} />
         <Route path="/account" element={<ProtectedRoute><AccountPage /></ProtectedRoute>} />
         <Route path="/account/orders" element={<ProtectedRoute role="customer"><OrdersPage /></ProtectedRoute>} />
         <Route path="/account/orders/:id" element={<ProtectedRoute role="customer"><ReceiptPage /></ProtectedRoute>} />
-        <Route path="/admin/*" element={<ProtectedRoute role="admin"><OwnerPortal request={api} operationKey={createIdempotencyKey} /></ProtectedRoute>} />
+        <Route path="/admin/*" element={<ProtectedRoute role="admin"><AdminPortal request={api} /></ProtectedRoute>} />
+        <Route path="/shopkeeper/*" element={<ProtectedRoute role="shopkeeper"><OwnerPortal request={shopkeeperApi} operationKey={createIdempotencyKey} /></ProtectedRoute>} />
         <Route path="*" element={<NotFoundPage />} />
       </Routes>
       <BottomNav />

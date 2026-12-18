@@ -10,11 +10,11 @@ from io import BytesIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from fastapi import BackgroundTasks, FastAPI, Depends, HTTPException, Header, Request, Response, Cookie, File, Query, UploadFile
+from fastapi import APIRouter, BackgroundTasks, FastAPI, Depends, HTTPException, Header, Request, Response, Cookie, File, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -23,9 +23,10 @@ from app.core.config import settings
 from app.core import email_login, google_oauth
 from app.core.notifications import enqueue_order_update
 from app.core.security import generate_otp, hash_otp
+from app.core.staff import change_staff_role, verified_staff_candidate
 from app.db.session import get_db
 from app.db.models import User, Category, Product, Address, Cart, CartItem, Order, OrderItem, Payment, DeliveryBatch, DeliveryBatchOrder, InventoryReservation, OrderStatusHistory, UserSession, InventoryMovement, OfflineSale, OfflineSaleItem, StoreSettings
-from app.db.models import EmailLoginRate, GoogleIdentity, GoogleLoginAttempt, OTPCode
+from app.db.models import EmailLoginRate, GoogleIdentity, GoogleLoginAttempt, OTPCode, StaffAccessEvent
 from app.schemas import (
     AddressCreate,
     AddressUpdate,
@@ -47,7 +48,9 @@ from app.schemas import (
     ProductCreate,
     ProductEdit,
     ProfileUpdate,
+    RefundConfirmation,
     RefundCreate,
+    ShopkeeperGrant,
     StoreSettingsUpdate,
 )
 
@@ -101,6 +104,7 @@ def omit_google_callback(record: logging.LogRecord) -> bool:
 
 
 app = FastAPI(title="Apna Kirana API", version="1.0.0", lifespan=lifespan)
+shopkeeper_router = APIRouter()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.frontend_url.rstrip("/")],
@@ -156,6 +160,23 @@ def admin_user(user: User = Depends(current_user)) -> User:
     if user.role != "admin":
         raise HTTPException(status_code=403, detail="Admin access required")
     return user
+
+
+def shopkeeper_user(user: User = Depends(current_user)) -> User:
+    if user.role != "shopkeeper":
+        raise HTTPException(status_code=403, detail="Shopkeeper access required")
+    return user
+
+
+def customer_user(user: User = Depends(current_user)) -> User:
+    if user.role != "customer":
+        raise HTTPException(status_code=403, detail="Customer access required")
+    return user
+
+
+def customer_or_guest(session_cookie: str | None, db: Session) -> User | None:
+    user = session_user(session_cookie, db)
+    return customer_user(user) if user is not None else None
 
 
 @app.get("/api/v1/health")
@@ -276,7 +297,7 @@ def request_email_code(payload: EmailLoginStart, request: Request, background: B
         db.execute(delete(OTPCode).where(OTPCode.expires_at < now - timedelta(days=1)))
         db.execute(update(OTPCode).where(OTPCode.email == email, OTPCode.used.is_(False)).values(used=True))
         user = db.scalar(select(User).where(User.email == email))
-        if not user or (user.is_active and not db.scalar(select(GoogleIdentity.user_id).where(GoogleIdentity.user_id == user.id))):
+        if not user or (user.is_active and user.role == "customer" and not db.scalar(select(GoogleIdentity.user_id).where(GoogleIdentity.user_id == user.id))):
             code = generate_otp()
             db.add(OTPCode(email=email, code_hash=hash_otp(email + ':' + code), expires_at=now + timedelta(seconds=settings.otp_expiry)))
             background.add_task(email_login.send_verification_code, email, code, payload.locale)
@@ -308,7 +329,7 @@ def verify_email_code(payload: EmailLoginVerify, request: Request, response: Res
         db.commit()
         raise invalid
     user = db.scalar(select(User).where(User.email == email).with_for_update())
-    if user and (not user.is_active or db.scalar(select(GoogleIdentity.user_id).where(GoogleIdentity.user_id == user.id))):
+    if user and (not user.is_active or user.role != "customer" or db.scalar(select(GoogleIdentity.user_id).where(GoogleIdentity.user_id == user.id))):
         db.commit()
         raise invalid
     try:
@@ -413,7 +434,8 @@ def google_login_callback(
             db.add(GoogleIdentity(subject=subject_key, user_id=user.id))
         if user.role == "customer":
             merge_guest_cart(db, user, guest_key)
-        destination = "/admin" if user.role == "admin" else return_to or "/checkout"
+        staff_destinations = {"admin": "/admin", "shopkeeper": "/shopkeeper"}
+        destination = staff_destinations.get(user.role) or return_to or "/checkout"
         response = google_redirect(destination)
         issue_session(user, db, response)
         return response
@@ -468,6 +490,55 @@ def auth_me(user: User = Depends(current_user)):
     return {"id": user.id, "email": user.email, "name": user.full_name, "phone": user.phone, "phone_verified": user.phone_verified_at is not None, "role": user.role, "locale": user.locale}
 
 
+def staff_summary(user: User) -> dict:
+    return {"id": user.id, "name": user.full_name, "email": user.email, "role": user.role, "is_active": user.is_active}
+
+
+@app.get("/api/v1/admin/staff")
+def list_staff(response: Response, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    users = db.scalars(select(User).where(User.role.in_(("admin", "shopkeeper"))).order_by(User.role, User.id))
+    return [staff_summary(user) for user in users]
+
+
+@app.post("/api/v1/admin/staff/shopkeepers")
+def grant_shopkeeper(payload: ShopkeeperGrant, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    user = verified_staff_candidate(db, str(payload.email))
+    if user is None:
+        raise HTTPException(status_code=404, detail="Ask the shopkeeper to sign in with Google first")
+    if user.role == "admin":
+        raise HTTPException(status_code=409, detail="Use a separate account for shopkeeper access")
+    change_staff_role(db, user, "shopkeeper", "SHOPKEEPER_GRANTED", admin.id)
+    db.commit()
+    return staff_summary(user)
+
+
+@app.delete("/api/v1/admin/staff/shopkeepers/{user_id}")
+def revoke_shopkeeper(user_id: int, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    user = db.scalar(select(User).where(User.id == user_id, User.role == "shopkeeper").with_for_update())
+    if user is None:
+        raise HTTPException(status_code=404, detail="Shopkeeper not found")
+    change_staff_role(db, user, "customer", "SHOPKEEPER_REVOKED", admin.id)
+    db.commit()
+    return {"message": "Shopkeeper access removed"}
+
+
+@app.get("/api/v1/admin/audit")
+def staff_audit(response: Response, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    actor, subject = aliased(User), aliased(User)
+    rows = db.execute(select(StaffAccessEvent, actor.email, subject.email)
+                      .outerjoin(actor, actor.id == StaffAccessEvent.actor_user_id)
+                      .join(subject, subject.id == StaffAccessEvent.subject_user_id)
+                      .order_by(StaffAccessEvent.id.desc()).limit(200))
+    return [{
+        "id": event.id, "actor": actor_email, "subject": subject_email, "event": event.event,
+        "actor_id": event.actor_user_id, "subject_id": event.subject_user_id,
+        "previous_role": event.previous_role, "new_role": event.new_role,
+        "created_at": event.created_at.isoformat() + "Z",
+    } for event, actor_email, subject_email in rows]
+
+
 @app.patch("/api/v1/users/me")
 def update_profile(payload: ProfileUpdate, user: User = Depends(current_user), db: Session = Depends(get_db)):
     phone = payload.phone
@@ -496,8 +567,8 @@ def categories(db: Session = Depends(get_db)):
     return [{"id": r.id, "name_en": r.name_en, "name_hi": r.name_hi, "slug": r.slug, "image_url": r.image_url, "is_featured": r.is_featured} for r in rows]
 
 
-@app.post("/api/v1/admin/categories")
-def create_category(payload: CategoryCreate, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.post("/categories")
+def create_category(payload: CategoryCreate, _admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     name_en = payload.name_en.strip()
     name_hi = payload.name_hi.strip()
     slug = payload.slug or name_en.lower().replace(" ", "-")
@@ -512,16 +583,16 @@ def create_category(payload: CategoryCreate, _admin: User = Depends(admin_user),
     return {"id": category.id, "slug": category.slug}
 
 
-@app.get("/api/v1/admin/categories")
-def admin_categories(_admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.get("/categories")
+def admin_categories(_admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(Category).order_by(Category.display_order, Category.id)).all()
     return [{"id": row.id, "name_en": row.name_en, "name_hi": row.name_hi, "slug": row.slug,
              "image_url": row.image_url, "is_featured": row.is_featured, "is_active": row.is_active, "display_order": row.display_order,
              "parent_id": row.parent_id} for row in rows]
 
 
-@app.put("/api/v1/admin/categories/{category_id}")
-def edit_category(category_id: int, payload: CategoryCreate, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.put("/categories/{category_id}")
+def edit_category(category_id: int, payload: CategoryCreate, _admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     category = db.scalar(select(Category).where(Category.id == category_id).with_for_update())
     if not category:
         raise HTTPException(status_code=404, detail="Category not found")
@@ -567,8 +638,8 @@ def product_detail(slug: str, db: Session = Depends(get_db)):
     return {"id": r.id, "name_en": r.name_en, "name_hi": r.name_hi, "slug": r.slug, "pack_size": r.pack_size, "unit": r.unit, "price_paise": r.price_paise, "mrp_paise": r.mrp_paise, "stock": max(r.stock-r.reserved, 0), "image_url": r.image_url, "description_en": r.description_en, "description_hi": r.description_hi}
 
 
-@app.post("/api/v1/admin/product-images")
-def upload_product_image(file: UploadFile = File(...), _admin: User = Depends(admin_user)):
+@shopkeeper_router.post("/product-images")
+def upload_product_image(file: UploadFile = File(...), _admin: User = Depends(shopkeeper_user)):
     limit = min(settings.max_upload_size, 6 * 1024 * 1024)
     contents = file.file.read(limit + 1)
     if len(contents) > limit:
@@ -599,8 +670,8 @@ def validate_product(payload: ProductEdit, db: Session) -> None:
         raise HTTPException(status_code=422, detail="Upload a product image before publishing")
 
 
-@app.get("/api/v1/admin/products")
-def admin_products(_admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.get("/products")
+def admin_products(_admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(Product).order_by(Product.id.desc())).all()
     return [{
         "id": row.id, "name_en": row.name_en, "name_hi": row.name_hi, "slug": row.slug, "sku": row.sku,
@@ -613,8 +684,8 @@ def admin_products(_admin: User = Depends(admin_user), db: Session = Depends(get
     } for row in rows]
 
 
-@app.post("/api/v1/admin/products")
-def create_product(payload: ProductCreate, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.post("/products")
+def create_product(payload: ProductCreate, admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     validate_product(payload, db)
     sku = payload.sku or f"AK-{secrets.token_hex(4).upper()}"
     if db.scalar(select(Product).where(Product.sku == sku)):
@@ -646,8 +717,8 @@ def create_product(payload: ProductCreate, admin: User = Depends(admin_user), db
     return {"id": product.id, "sku": product.sku, "slug": product.slug, "stock": product.stock}
 
 
-@app.put("/api/v1/admin/products/{product_id}")
-def edit_product(product_id: int, payload: ProductEdit, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.put("/products/{product_id}")
+def edit_product(product_id: int, payload: ProductEdit, _admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     product = db.scalar(select(Product).where(Product.id == product_id).with_for_update())
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
@@ -660,8 +731,8 @@ def edit_product(product_id: int, payload: ProductEdit, _admin: User = Depends(a
     return {"id": product.id, "sku": product.sku, "slug": product.slug, "stock": product.stock}
 
 
-@app.post("/api/v1/admin/inventory/adjustments")
-def adjust_inventory(payload: InventoryAdjustment, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.post("/inventory/adjustments")
+def adjust_inventory(payload: InventoryAdjustment, admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     product = db.scalar(select(Product).where(Product.id == payload.product_id).with_for_update())
     if not product:
         raise HTTPException(status_code=404, detail="Product not found")
@@ -687,7 +758,7 @@ def adjust_inventory(payload: InventoryAdjustment, admin: User = Depends(admin_u
 
 
 @app.get("/api/v1/users/me/addresses")
-def list_addresses(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def list_addresses(user: User = Depends(customer_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(Address).where(Address.user_id == user.id)).all()
     return [{"id": r.id, **address_snapshot(r), "is_default": r.is_default} for r in rows]
 
@@ -701,9 +772,7 @@ def address_snapshot(address: Address) -> dict:
 
 
 @app.post("/api/v1/users/me/addresses")
-def create_address(payload: AddressCreate, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    if user.role != "customer":
-        raise HTTPException(status_code=403, detail="Customer access required")
+def create_address(payload: AddressCreate, user: User = Depends(customer_user), db: Session = Depends(get_db)):
     if payload.is_default:
         db.query(Address).filter(Address.user_id == user.id).update({Address.is_default: False})
     address = Address(
@@ -732,7 +801,7 @@ def create_address(payload: AddressCreate, user: User = Depends(current_user), d
 def update_address(
     address_id: int,
     payload: AddressUpdate,
-    user: User = Depends(current_user),
+    user: User = Depends(customer_user),
     db: Session = Depends(get_db),
 ):
     address = db.scalar(select(Address).where(Address.id == address_id, Address.user_id == user.id))
@@ -750,7 +819,7 @@ def update_address(
 
 
 @app.delete("/api/v1/users/me/addresses/{address_id}")
-def delete_address(address_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def delete_address(address_id: int, user: User = Depends(customer_user), db: Session = Depends(get_db)):
     address = db.scalar(select(Address).where(Address.id == address_id, Address.user_id == user.id))
     if not address:
         raise HTTPException(status_code=404, detail="Address not found")
@@ -786,8 +855,8 @@ def store_settings_payload(store: StoreSettings | None) -> dict:
     }
 
 
-@app.get("/api/v1/admin/settings")
-def get_store_settings(_admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.get("/settings")
+def get_store_settings(_admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     return store_settings_payload(db.get(StoreSettings, 1))
 
 
@@ -800,10 +869,10 @@ def public_store(db: Session = Depends(get_db)):
     return {field: getattr(store, field) for field in public_fields}
 
 
-@app.patch("/api/v1/admin/settings")
+@shopkeeper_router.patch("/settings")
 def update_store_settings(
     payload: StoreSettingsUpdate,
-    _admin: User = Depends(admin_user),
+    _admin: User = Depends(shopkeeper_user),
     db: Session = Depends(get_db),
 ):
     store = db.get(StoreSettings, 1)
@@ -849,11 +918,9 @@ def check_delivery_availability(
 @app.post("/api/v1/checkout/validate")
 def validate_checkout(
     address_id: int,
-    user: User = Depends(current_user),
+    user: User = Depends(customer_user),
     db: Session = Depends(get_db),
 ):
-    if user.role != "customer":
-        raise HTTPException(status_code=403, detail="Customer access required")
     if not user.phone:
         raise HTTPException(status_code=422, detail="Mobile number is required")
     address = db.scalar(select(Address).where(Address.id == address_id, Address.user_id == user.id))
@@ -885,7 +952,7 @@ def get_cart(
     db: Session = Depends(get_db),
 ):
     cart = None
-    user = session_user(session_cookie, db)
+    user = customer_or_guest(session_cookie, db)
     if user:
         cart = db.scalar(select(Cart).where(Cart.user_id == user.id))
     elif guest_key:
@@ -900,7 +967,7 @@ def get_cart(
         if product:
             line = item.quantity * product.price_paise
             subtotal += line
-            items.append({"id": item.id, "product_id": product.id, "name": product.name_en, "name_en": product.name_en, "name_hi": product.name_hi, "quantity": item.quantity, "price_paise": product.price_paise, "available": max(product.stock-product.reserved, 0)})
+            items.append({"id": item.id, "product_id": product.id, "slug": product.slug, "name": product.name_en, "name_en": product.name_en, "name_hi": product.name_hi, "quantity": item.quantity, "price_paise": product.price_paise, "available": max(product.stock-product.reserved, 0), "image_url": product.image_url})
     return {"items": items, "subtotal_paise": subtotal}
 
 
@@ -911,7 +978,7 @@ def add_cart_item(
     session_cookie: str | None = Cookie(default=None, alias="ak_session"),
     db: Session = Depends(get_db),
 ):
-    user = session_user(session_cookie, db)
+    user = customer_or_guest(session_cookie, db)
     if user:
         cart = db.scalar(select(Cart).where(Cart.user_id == user.id)) or Cart(user_id=user.id)
     else:
@@ -936,7 +1003,7 @@ def add_cart_item(
 
 
 def owned_cart_item(item_id: int, guest_key: str, session_cookie: str | None, db: Session) -> CartItem:
-    user = session_user(session_cookie, db)
+    user = customer_or_guest(session_cookie, db)
     stmt = select(CartItem).join(Cart, Cart.id == CartItem.cart_id).where(CartItem.id == item_id)
     item = None
     if user:
@@ -979,9 +1046,7 @@ def delete_cart_item(
 
 
 @app.post("/api/v1/checkout/place-order")
-def place_order(payload: CheckoutRequest, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    if user.role != "customer":
-        raise HTTPException(status_code=403, detail="Customer access required")
+def place_order(payload: CheckoutRequest, user: User = Depends(customer_user), db: Session = Depends(get_db)):
     if not user.phone:
         raise HTTPException(status_code=422, detail="Mobile number is required")
 
@@ -1059,19 +1124,20 @@ def checkout_result(order: Order) -> dict:
 
 
 @app.get("/api/v1/orders")
-def list_orders(user: User = Depends(current_user), db: Session = Depends(get_db)):
+def list_orders(user: User = Depends(customer_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(Order).where(Order.user_id == user.id).order_by(Order.id.desc())).all()
     return [{"id": r.id, "order_number": r.order_number, "status": r.status, "payment_status": r.payment_status, "total_paise": r.total_paise, "created_at": r.created_at.isoformat()} for r in rows]
 
 
 @app.get("/api/v1/orders/{order_id}")
-def customer_order(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def customer_order(order_id: int, user: User = Depends(customer_user), db: Session = Depends(get_db)):
     order = db.scalar(select(Order).where(Order.id == order_id, Order.user_id == user.id))
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
     items = db.scalars(select(OrderItem).where(OrderItem.order_id == order.id).order_by(OrderItem.id)).all()
     return {
         **checkout_result(order), "payment_status": order.payment_status,
+        **order_payment_balances(order, *confirmed_payment_totals(db, order.id)),
         "can_cancel": order.status == "PLACED" and order.payment_status == "PENDING",
         "address": json.loads(order.address_snapshot),
         "items": [{"id": item.id, "name": item.name_snapshot, "quantity": item.quantity, "price_paise": item.unit_price_paise} for item in items],
@@ -1079,7 +1145,7 @@ def customer_order(order_id: int, user: User = Depends(current_user), db: Sessio
 
 
 @app.post("/api/v1/orders/{order_id}/cancel")
-def cancel_customer_order(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def cancel_customer_order(order_id: int, user: User = Depends(customer_user), db: Session = Depends(get_db)):
     order = db.scalar(select(Order).where(Order.id == order_id, Order.user_id == user.id).with_for_update())
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
@@ -1091,9 +1157,7 @@ def cancel_customer_order(order_id: int, user: User = Depends(current_user), db:
 
 
 @app.post("/api/v1/orders/{order_id}/reorder")
-def reorder_customer_order(order_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):
-    if user.role != "customer":
-        raise HTTPException(status_code=403, detail="Customer access required")
+def reorder_customer_order(order_id: int, user: User = Depends(customer_user), db: Session = Depends(get_db)):
     db.execute(update(User).where(User.id == user.id).values(is_active=User.is_active))
     order = db.scalar(select(Order).where(Order.id == order_id, Order.user_id == user.id))
     if not order:
@@ -1133,8 +1197,8 @@ ORDER_TRANSITIONS = {
 }
 
 
-@app.get("/api/v1/admin/orders")
-def admin_orders(_admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.get("/orders")
+def admin_orders(_admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     amounts = (
         select(Payment.order_id, func.sum(case((Payment.kind == "RECEIPT", Payment.amount_paise), else_=0)).label("received"),
                func.sum(case((Payment.kind == "REFUND", Payment.amount_paise), else_=0)).label("refunded"))
@@ -1143,20 +1207,20 @@ def admin_orders(_admin: User = Depends(admin_user), db: Session = Depends(get_d
     rows = db.execute(select(Order, amounts.c.received, amounts.c.refunded).outerjoin(amounts, amounts.c.order_id == Order.id).order_by(Order.id.desc()))
     return [{
         **checkout_result(order), "payment_status": order.payment_status,
-        "received_paise": received or 0, "refunded_paise": refunded or 0,
-        "outstanding_paise": 0 if order.status == "CANCELLED" else max(order.total_paise - ((received or 0) - (refunded or 0)), 0),
+        **order_payment_balances(order, int(received or 0), int(refunded or 0)),
         "available_transitions": sorted(ORDER_TRANSITIONS.get(order.status, ())),
     } for order, received, refunded in rows]
 
 
-@app.get("/api/v1/admin/reconciliation")
-def reconcile_payments(day: date, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.get("/reconciliation")
+def reconcile_payments(day: date, _admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     local = ZoneInfo(settings.business_timezone)
     start = datetime.combine(day, time.min, tzinfo=local)
     end = start + timedelta(days=1)
     start_utc, end_utc = (value.astimezone(timezone.utc).replace(tzinfo=None) for value in (start, end))
+    transaction_time = func.coalesce(Payment.processed_at, Payment.created_at)
     rows = db.execute(select(Payment.method, Payment.kind, func.sum(Payment.amount_paise)).where(
-        Payment.status == "CONFIRMED", Payment.created_at >= start_utc, Payment.created_at < end_utc,
+        Payment.status == "CONFIRMED", transaction_time >= start_utc, transaction_time < end_utc,
     ).group_by(Payment.method, Payment.kind))
     totals: dict[str, dict[str, int]] = {method: {"received_paise": 0, "refunded_paise": 0} for method in ("cash", "upi")}
     for method, kind, amount in rows:
@@ -1165,8 +1229,8 @@ def reconcile_payments(day: date, _admin: User = Depends(admin_user), db: Sessio
     return {"day": day.isoformat(), "methods": totals}
 
 
-@app.post("/api/v1/admin/orders/{order_id}/status")
-def change_order_status(order_id: int, payload: OrderStatusUpdate, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.post("/orders/{order_id}/status")
+def change_order_status(order_id: int, payload: OrderStatusUpdate, admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
@@ -1219,13 +1283,10 @@ def transition_order(order: Order, payload: OrderStatusUpdate, actor: User, db: 
     return {"id": order.id, "status": order.status}
 
 
-@app.post("/api/v1/admin/orders/{order_id}/payments")
-def record_payment(order_id: int, payload: PaymentCreate, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
-    order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
-    if not order:
-        raise HTTPException(status_code=404, detail="Order not found")
-    payments = db.scalars(select(Payment).where(Payment.order_id == order.id, Payment.status == "CONFIRMED")).all()
-    paid = sum(-payment.amount_paise if payment.kind == "REFUND" else payment.amount_paise for payment in payments)
+@shopkeeper_router.post("/orders/{order_id}/payments")
+def record_payment(order_id: int, payload: PaymentCreate, admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
+    order = lock_payment_order(db, order_id)
+    received, refunded = confirmed_payment_totals(db, order.id)
     existing = db.scalar(select(Payment).where(Payment.order_id == order.id, Payment.operation_key == payload.operation_key))
     if existing:
         if (
@@ -1235,48 +1296,213 @@ def record_payment(order_id: int, payload: PaymentCreate, admin: User = Depends(
         ):
             raise HTTPException(status_code=409, detail="This payment key belongs to a different operation")
     else:
-        if order.status == "CANCELLED" or payload.amount_paise > order.total_paise - paid:
+        if payload.amount_paise > order_payment_balances(order, received, refunded)["outstanding_paise"]:
             raise HTTPException(status_code=409, detail="Payment exceeds the collectible balance")
         db.add(Payment(
             order_id=order.id, method=payload.method, amount_paise=payload.amount_paise,
             reference=payload.reference, kind="RECEIPT", status="CONFIRMED",
             actor_user_id=admin.id, operation_key=payload.operation_key,
         ))
-        paid += payload.amount_paise
-        order.payment_status = "PAID" if paid == order.total_paise else "PARTIALLY_PAID"
+        received += payload.amount_paise
+        update_payment_status(order, received, refunded)
         enqueue_order_update(db, order, "PAYMENT")
         db.commit()
-    return {"order_id": order.id, "payment_status": order.payment_status, "paid_paise": paid}
+    return {"order_id": order.id, "payment_status": order.payment_status, "paid_paise": received - refunded}
 
 
-@app.post("/api/v1/admin/orders/{order_id}/refunds")
-def record_refund(order_id: int, payload: RefundCreate, admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+def lock_payment_order(db: Session, order_id: int) -> Order:
     order = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if not order:
         raise HTTPException(status_code=404, detail="Order not found")
-    payments = db.scalars(select(Payment).where(Payment.order_id == order.id, Payment.status == "CONFIRMED")).all()
-    paid = sum(-payment.amount_paise if payment.kind == "REFUND" else payment.amount_paise for payment in payments)
-    existing = next((payment for payment in payments if payment.operation_key == payload.operation_key), None)
+    return order
+
+
+def confirmed_payment_totals(db: Session, order_id: int) -> tuple[int, int]:
+    totals = dict(db.execute(
+        select(Payment.kind, func.sum(Payment.amount_paise))
+        .where(Payment.order_id == order_id, Payment.status == "CONFIRMED")
+        .group_by(Payment.kind)
+    ).all())
+    return int(totals.get("RECEIPT", 0)), int(totals.get("REFUND", 0))
+
+
+def order_payment_balances(order: Order, received: int, refunded: int) -> dict[str, int]:
+    adjusted_total = 0 if order.status == "CANCELLED" else max(order.total_paise - refunded, 0)
+    return {
+        "received_paise": received,
+        "refunded_paise": refunded,
+        "adjusted_total_paise": adjusted_total,
+        "outstanding_paise": max(adjusted_total - (received - refunded), 0),
+    }
+
+
+def update_payment_status(order: Order, received: int, refunded: int) -> None:
+    if refunded:
+        order.payment_status = "REFUNDED" if refunded == received else "PARTIALLY_REFUNDED"
+    elif received:
+        order.payment_status = "PAID" if received >= order.total_paise else "PARTIALLY_PAID"
+
+
+def refund_details(refund: Payment) -> dict:
+    return {
+        "id": refund.id,
+        "order_id": refund.order_id,
+        "receipt_id": refund.receipt_id,
+        "amount_paise": refund.amount_paise,
+        "method": refund.method,
+        "status": refund.status,
+        "reason": refund.note,
+        "reference": refund.reference,
+        "created_at": refund.created_at.replace(tzinfo=timezone.utc).isoformat(),
+        "processed_at": refund.processed_at.replace(tzinfo=timezone.utc).isoformat() if refund.processed_at else None,
+    }
+
+
+def refund_payment_rows(db: Session, order_id: int) -> list[Payment]:
+    return list(db.scalars(select(Payment).where(
+        Payment.order_id == order_id,
+        Payment.status.in_(("CONFIRMED", "PENDING")),
+    ).order_by(Payment.id)))
+
+
+def refundable_amount(payments: list[Payment], receipt: Payment) -> int:
+    receipts = sum(payment.amount_paise for payment in payments if payment.kind == "RECEIPT" and payment.status == "CONFIRMED")
+    refunds = [payment for payment in payments if payment.kind == "REFUND"]
+    order_remaining = receipts - sum(refund.amount_paise for refund in refunds)
+    receipt_remaining = receipt.amount_paise - sum(refund.amount_paise for refund in refunds if refund.receipt_id == receipt.id)
+    return max(min(order_remaining, receipt_remaining), 0)
+
+
+@shopkeeper_router.get("/orders/{order_id}/refunds")
+def shopkeeper_refunds(order_id: int, response: Response, _actor: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
+    if not db.get(Order, order_id):
+        raise HTTPException(status_code=404, detail="Order not found")
+    response.headers["Cache-Control"] = "no-store"
+    payments = refund_payment_rows(db, order_id)
+    pending = next((payment for payment in payments if payment.kind == "REFUND" and payment.status == "PENDING"), None)
+    history = db.scalars(select(Payment).where(
+        Payment.order_id == order_id, Payment.kind == "REFUND", Payment.status != "PENDING",
+    ).order_by(Payment.id.desc()))
+    return {
+        "receipts": [
+            {"id": receipt.id, "method": receipt.method, "amount_paise": receipt.amount_paise,
+             "refundable_paise": refundable_amount(payments, receipt)}
+            for receipt in payments if receipt.kind == "RECEIPT" and receipt.status == "CONFIRMED"
+        ],
+        "pending_refund": refund_details(pending) if pending else None,
+        "history": [refund_details(refund) for refund in history],
+    }
+
+
+@shopkeeper_router.post("/orders/{order_id}/refunds")
+def prepare_refund(order_id: int, payload: RefundCreate, actor: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
+    order = lock_payment_order(db, order_id)
+    existing = db.scalar(select(Payment).where(Payment.order_id == order.id, Payment.operation_key == payload.operation_key))
     if existing:
-        if (existing.kind, existing.amount_paise, existing.method, existing.reference, existing.note) != (
-            "REFUND", payload.amount_paise, payload.method, payload.reference, payload.reason,
+        if (existing.kind, existing.receipt_id, existing.amount_paise, existing.method, existing.note) != (
+            "REFUND", payload.receipt_id, payload.amount_paise, payload.method, payload.reason,
         ):
             raise HTTPException(status_code=409, detail="This payment key belongs to a different operation")
-    else:
-        if payload.amount_paise > paid:
-            raise HTTPException(status_code=409, detail="Refund exceeds the amount received")
-        db.add(Payment(order_id=order.id, method=payload.method, amount_paise=payload.amount_paise,
-                       reference=payload.reference, note=payload.reason, kind="REFUND", status="CONFIRMED",
-                       actor_user_id=admin.id, operation_key=payload.operation_key))
-        paid -= payload.amount_paise
-        order.payment_status = "REFUNDED" if paid == 0 else "PARTIALLY_REFUNDED"
-        enqueue_order_update(db, order, "REFUND")
+        return refund_details(existing)
+
+    payments = refund_payment_rows(db, order.id)
+    if any(payment.kind == "REFUND" and payment.status == "PENDING" for payment in payments):
+        raise HTTPException(status_code=409, detail="This order already has a pending refund")
+    receipt = next((payment for payment in payments if payment.id == payload.receipt_id and payment.kind == "RECEIPT" and payment.status == "CONFIRMED"), None)
+    if receipt is None:
+        raise HTTPException(status_code=404, detail="Original payment not found")
+    if payload.amount_paise > refundable_amount(payments, receipt):
+        raise HTTPException(status_code=409, detail="Refund exceeds the remaining refundable amount")
+    refund = Payment(
+        order_id=order.id, receipt_id=receipt.id, method=payload.method, amount_paise=payload.amount_paise,
+        note=payload.reason, kind="REFUND", status="PENDING", actor_user_id=actor.id, operation_key=payload.operation_key,
+    )
+    db.add(refund)
+    db.commit()
+    return refund_details(refund)
+
+
+def find_order_refund(db: Session, order_id: int, refund_id: int) -> Payment:
+    refund = db.scalar(select(Payment).where(Payment.id == refund_id, Payment.order_id == order_id, Payment.kind == "REFUND"))
+    if not refund:
+        raise HTTPException(status_code=404, detail="Refund not found")
+    return refund
+
+
+@shopkeeper_router.post("/orders/{order_id}/refunds/{refund_id}/confirm")
+def confirm_refund(order_id: int, refund_id: int, payload: RefundConfirmation,
+                   actor: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
+    order = lock_payment_order(db, order_id)
+    refund = find_order_refund(db, order.id, refund_id)
+    reference = (payload.reference or "").strip() or None
+    if refund.status == "CONFIRMED" and refund.reference == reference:
+        return refund_details(refund)
+    if refund.status != "PENDING":
+        raise HTTPException(status_code=409, detail="Only a pending refund can be confirmed")
+
+    if refund.method == "upi":
+        if reference is None:
+            raise HTTPException(status_code=422, detail="UPI payout reference is required")
+        canonical_reference = reference.lower()
+        duplicate = db.scalar(select(Payment.id).where(
+            Payment.kind == "REFUND", Payment.status == "CONFIRMED", Payment.method == "upi",
+            func.lower(func.trim(Payment.reference)) == canonical_reference,
+        ).limit(1))
+        if duplicate is not None:
+            raise HTTPException(status_code=409, detail="This UPI refund reference has already been recorded")
+        refund.refund_reference_key = token_digest(canonical_reference)
+
+    received, refunded = confirmed_payment_totals(db, order.id)
+    refund.reference = reference
+    refund.status = "CONFIRMED"
+    refund.processed_by_user_id = actor.id
+    refund.processed_at = datetime.utcnow()
+    update_payment_status(order, received, refunded + refund.amount_paise)
+    enqueue_order_update(db, order, "REFUND")
+    try:
         db.commit()
-    return {"order_id": order.id, "payment_status": order.payment_status, "paid_paise": paid}
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="The refund could not be confirmed. Reload the order and check the payout reference.") from exc
+    return refund_details(refund)
 
 
-@app.post("/api/v1/admin/delivery/batches")
-def create_delivery_batch(payload: DeliveryBatchCreate, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.post("/orders/{order_id}/refunds/{refund_id}/cancel")
+def cancel_refund(order_id: int, refund_id: int, actor: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
+    order = lock_payment_order(db, order_id)
+    refund = find_order_refund(db, order.id, refund_id)
+    if refund.status == "CANCELLED":
+        return refund_details(refund)
+    if refund.status != "PENDING":
+        raise HTTPException(status_code=409, detail="Only a pending refund can be cancelled")
+    refund.status = "CANCELLED"
+    refund.processed_by_user_id = actor.id
+    refund.processed_at = datetime.utcnow()
+    db.commit()
+    return refund_details(refund)
+
+
+@app.get("/api/v1/admin/refunds")
+def admin_refunds(response: Response, _admin: User = Depends(admin_user), db: Session = Depends(get_db),
+                  offset: int = Query(0, ge=0), limit: int = Query(100, ge=1, le=100)):
+    response.headers["Cache-Control"] = "no-store"
+    initiator = aliased(User)
+    processor = aliased(User)
+    rows = db.execute(select(Payment, Order.order_number, initiator.full_name, initiator.email,
+                             processor.full_name, processor.email)
+                      .join(Order, Order.id == Payment.order_id)
+                      .join(initiator, initiator.id == Payment.actor_user_id)
+                      .outerjoin(processor, processor.id == Payment.processed_by_user_id)
+                      .where(Payment.kind == "REFUND").order_by(Payment.id.desc()).offset(offset).limit(limit))
+    return [{
+        **refund_details(refund), "order_number": order_number,
+        "actor": initiator_name or initiator_email or str(refund.actor_user_id), "actor_id": refund.actor_user_id,
+        "processed_by": processor_name or processor_email, "processed_by_id": refund.processed_by_user_id,
+    } for refund, order_number, initiator_name, initiator_email, processor_name, processor_email in rows]
+
+
+@shopkeeper_router.post("/delivery/batches")
+def create_delivery_batch(payload: DeliveryBatchCreate, _admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     delivery_date = payload.delivery_date
     try:
         date.fromisoformat(delivery_date)
@@ -1304,8 +1530,8 @@ def create_delivery_batch(payload: DeliveryBatchCreate, _admin: User = Depends(a
     return {"id": batch.id, "delivery_date": batch.delivery_date, "status": batch.status}
 
 
-@app.post("/api/v1/admin/delivery/batches/{batch_id}/start")
-def start_delivery_batch(batch_id: int, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.post("/delivery/batches/{batch_id}/start")
+def start_delivery_batch(batch_id: int, _admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     batch = db.scalar(select(DeliveryBatch).where(DeliveryBatch.id == batch_id).with_for_update())
     if not batch:
         raise HTTPException(status_code=404, detail="Delivery batch not found")
@@ -1321,8 +1547,8 @@ def start_delivery_batch(batch_id: int, _admin: User = Depends(admin_user), db: 
     return {"id": batch.id, "status": batch.status}
 
 
-@app.post("/api/v1/admin/delivery/batches/{batch_id}/sequence")
-def set_delivery_sequence(batch_id: int, payload: DeliverySequence, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.post("/delivery/batches/{batch_id}/sequence")
+def set_delivery_sequence(batch_id: int, payload: DeliverySequence, _admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     batch = db.scalar(select(DeliveryBatch).where(DeliveryBatch.id == batch_id).with_for_update())
     if not batch:
         raise HTTPException(status_code=404, detail="Delivery batch not found")
@@ -1337,8 +1563,8 @@ def set_delivery_sequence(batch_id: int, payload: DeliverySequence, _admin: User
     return {"id": batch.id}
 
 
-@app.post("/api/v1/admin/delivery/batches/{batch_id}/complete")
-def complete_delivery_batch(batch_id: int, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+@shopkeeper_router.post("/delivery/batches/{batch_id}/complete")
+def complete_delivery_batch(batch_id: int, _admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
     batch = db.scalar(select(DeliveryBatch).where(DeliveryBatch.id == batch_id).with_for_update())
     if not batch:
         raise HTTPException(status_code=404, detail="Delivery batch not found")
@@ -1355,8 +1581,8 @@ def complete_delivery_batch(batch_id: int, _admin: User = Depends(admin_user), d
     return {"id": batch.id, "status": batch.status}
 
 
-@app.get("/api/v1/admin/delivery/today")
-def delivery_today(delivery_date: str | None = None, db: Session = Depends(get_db), _admin: User = Depends(admin_user)):
+@shopkeeper_router.get("/delivery/today")
+def delivery_today(delivery_date: str | None = None, db: Session = Depends(get_db), _admin: User = Depends(shopkeeper_user)):
     requested_date = delivery_date or datetime.now(ZoneInfo(settings.business_timezone)).date().isoformat()
     batch = db.scalar(select(DeliveryBatch).where(DeliveryBatch.delivery_date == requested_date).order_by(DeliveryBatch.id.desc()).limit(1))
     if not batch:
@@ -1374,3 +1600,7 @@ def delivery_today(delivery_date: str | None = None, db: Session = Depends(get_d
         line = picking.setdefault(sku, {"sku": sku, "name": name, "pack_size": pack_size, "unit": unit, "quantity": 0})
         line["quantity"] += quantity
     return {"batch": {"id": batch.id, "status": batch.status, "delivery_date": batch.delivery_date}, "stops": stops, "picking": list(picking.values())}
+
+
+app.include_router(shopkeeper_router, prefix="/api/v1/shopkeeper")
+app.include_router(shopkeeper_router, prefix="/api/v1/admin", include_in_schema=False)

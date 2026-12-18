@@ -18,7 +18,7 @@ import json
 import os
 from pathlib import Path
 from starlette.responses import Response
-from app.db.models import StoreSettings, User
+from app.db.models import GoogleIdentity, StoreSettings, User
 from app.db.session import SessionLocal
 from app.main import issue_session
 from app.seed import seed_demo_products
@@ -27,13 +27,18 @@ with SessionLocal() as db:
     seed_demo_products(db)
     db.add(StoreSettings(id=1, serviceable_villages_json='["Rampur"]', delivery_fee_paise=2500,
                          minimum_order_paise=0, order_cutoff_time="23:59", closing_time="23:59", online_orders_enabled=True))
-    owner = User(email="owner@example.com", role="admin", full_name="Test Owner")
-    db.add(owner)
+    shopkeeper = User(email="owner@example.com", role="shopkeeper", full_name="Test Shopkeeper")
+    admin = User(email="admin@example.com", role="admin", full_name="Test Admin")
+    candidate = User(email="candidate@example.com", full_name="Candidate")
+    db.add_all((shopkeeper, admin, candidate))
     db.flush()
-    response = Response()
-    issue_session(owner, db, response)
-    credentials = dict(value.decode().split(";", 1)[0].split("=", 1) for name, value in response.raw_headers if name == b"set-cookie")
-    Path(os.environ['APNA_E2E_OWNER_FILE']).write_text(json.dumps(credentials))
+    db.add(GoogleIdentity(user_id=candidate.id, subject="browser-test-candidate"))
+    credentials = {}
+    for user in (shopkeeper, admin):
+        response = Response()
+        issue_session(user, db, response)
+        credentials[user.role] = dict(value.decode().split(";", 1)[0].split("=", 1) for name, value in response.raw_headers if name == b"set-cookie")
+    Path(os.environ['APNA_E2E_SESSIONS_FILE']).write_text(json.dumps(credentials))
 """
 
 
@@ -58,7 +63,7 @@ def wait_for_page(url, process, log):
 @pytest.fixture(scope='session')
 def app(tmp_path_factory):
     directory = tmp_path_factory.mktemp('apna_ui')
-    owner_file = directory / 'owner.json'
+    sessions_file = directory / 'staff-sessions.json'
     backend_port, frontend_port = free_port(), free_port()
     while frontend_port == backend_port:
         frontend_port = free_port()
@@ -69,7 +74,7 @@ def app(tmp_path_factory):
         'DEV_LOGIN_ENABLED': 'true', 'GOOGLE_CLIENT_ID': '', 'GOOGLE_CLIENT_SECRET': '', 'SMTP_HOST': '', 'FRONTEND_URL': frontend_url,
         'APP_BASE_URL': backend_url, 'LOCAL_UPLOAD_DIRECTORY': str(directory / 'images'), 'APNA_VITE_API_TARGET': backend_url, 'EMAIL_NOTIFICATIONS_ENABLED': 'false',
         'VITE_APNA_MAP_TILE_URL': '/test-map/{z}/{x}/{y}.png', 'APNA_VITE_CACHE_DIR': str(directory / 'vite-cache'),
-        'PYTHONUTF8': '1', 'APNA_E2E_OWNER_FILE': str(owner_file),
+        'PYTHONUTF8': '1', 'APNA_E2E_SESSIONS_FILE': str(sessions_file),
     }
     subprocess.run([sys.executable, '-m', 'alembic', 'upgrade', 'head'], cwd=ROOT / 'backend', env=env, check=True)
     subprocess.run([sys.executable, '-c', SEED], cwd=ROOT / 'backend', env=env, check=True)
@@ -85,8 +90,11 @@ def app(tmp_path_factory):
                 process = subprocess.Popen(command, cwd=ROOT / folder, env=env, stdout=output, stderr=subprocess.STDOUT)
             processes.append(process)
             wait_for_page(probe, process, log)
-        cookies = [{'name': name, 'value': value, 'url': frontend_url, 'httpOnly': name == 'ak_session', 'sameSite': 'Lax'} for name, value in json.loads(owner_file.read_text()).items()]
-        yield frontend_url, cookies
+        sessions = {
+            role: [{'name': name, 'value': value, 'url': frontend_url, 'httpOnly': name == 'ak_session', 'sameSite': 'Lax'} for name, value in cookies.items()]
+            for role, cookies in json.loads(sessions_file.read_text()).items()
+        }
+        yield frontend_url, sessions
     finally:
         for process in reversed(processes):
             if process.poll() is None:
@@ -228,12 +236,13 @@ def test_email_code_screen(app, browser):
 
 
 def test_owner_stock_upload_customer_review_and_refund(app, browser):
-    url, cookies = app
+    url, sessions = app
+    cookies = sessions['shopkeeper']
     with english_context(browser, viewport={'width': 430, 'height': 900}, is_mobile=True, has_touch=True) as owner:
         owner.add_cookies(cookies)
         page = owner.new_page()
         page.set_default_timeout(6000)
-        page.goto(url + '/admin', wait_until='domcontentloaded')
+        page.goto(url + '/shopkeeper', wait_until='domcontentloaded')
         page.get_by_role('link', name='Products', exact=True).click()
         page.get_by_role('button', name='Add product', exact=True).click()
         page.get_by_label('English name').fill('Browser test rice')
@@ -316,17 +325,20 @@ def test_owner_stock_upload_customer_review_and_refund(app, browser):
         page.get_by_role('button', name='Save', exact=True).click()
         expect(page.get_by_text('Partially paid', exact=False)).to_be_visible()
         page.get_by_role('button', name='Record refund').click()
+        page.get_by_label('Original payment').select_option(index=1)
         page.get_by_label('Amount (₹)', exact=True).fill('2.00')
         page.get_by_label('Reason', exact=True).fill('Price correction')
-        page.get_by_role('button', name='Save', exact=True).click()
+        page.get_by_role('button', name='Prepare refund').click()
+        page.get_by_role('button', name='Confirm payout').click()
         expect(page.get_by_text('Partially refunded', exact=False)).to_be_visible()
         expect(page.locator('.admin-row')).to_contain_text('Placed')
+        expect(page.locator('.admin-row')).to_contain_text('Outstanding ₹176.00')
 
         for status in ['Confirmed', 'Packing', 'Ready for delivery']:
             page.get_by_role('button', name=status, exact=True).click()
         expect(page.locator('.admin-row')).to_contain_text('Ready for delivery')
         csrf = next(cookie['value'] for cookie in cookies if cookie['name'] == 'ak_csrf')
-        assert page.request.patch(url + '/api/v1/admin/settings', headers={'X-CSRF-Token': csrf}, data={'closing_time': '00:00'}).ok
+        assert page.request.patch(url + '/api/v1/shopkeeper/settings', headers={'X-CSRF-Token': csrf}, data={'closing_time': '00:00'}).ok
         page.get_by_role('link', name='Delivery', exact=True).click()
         page.get_by_role('button', name='Create batch from packed orders').click()
         expect(page.get_by_role('heading', name='Picking list', exact=False)).to_be_visible()
@@ -341,3 +353,24 @@ def test_owner_stock_upload_customer_review_and_refund(app, browser):
         page.get_by_role('link', name='Daily cash and UPI reconciliation', exact=True).click()
         expect(page.get_by_text('Received ₹10.00', exact=True)).to_be_visible()
         expect(page.get_by_text('Refunded ₹2.00', exact=True)).to_be_visible()
+
+
+def test_admin_manages_staff_without_shopkeeper_access(app, browser):
+    url, sessions = app
+    with english_context(browser, viewport={'width': 1440, 'height': 900}) as context:
+        context.add_cookies(sessions['admin'])
+        page = context.new_page()
+        page.goto(url + '/admin', wait_until='domcontentloaded')
+        page.on('dialog', lambda dialog: dialog.accept())
+        candidate = 'candidate@example.com'
+        page.get_by_label('Verified Google account email').fill(candidate)
+        page.get_by_role('button', name='Grant shopkeeper access').click()
+        expect(page.get_by_role('status').filter(has_text='Shopkeeper access granted')).to_be_visible()
+        assert page.request.get(url + '/api/v1/shopkeeper/products').status == 403
+        assert page.request.get(url + '/api/v1/admin/products').status == 403
+        page.get_by_role('button', name='Remove shopkeeper access · ' + candidate).click()
+        expect(page.get_by_role('status').filter(has_text='Shopkeeper access removed')).to_be_visible()
+        events = page.request.get(url + '/api/v1/admin/audit').json()
+        assert [(event['event'], event['subject']) for event in events[:2]] == [
+            ('SHOPKEEPER_REVOKED', candidate), ('SHOPKEEPER_GRANTED', candidate),
+        ]

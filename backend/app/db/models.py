@@ -27,6 +27,18 @@ class User(Base):
     phone_verified_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     addresses: Mapped[list["Address"]] = relationship(back_populates="user")
+    __table_args__ = (CheckConstraint("role IN ('admin', 'shopkeeper', 'customer')", name="ck_users_role"),)
+
+
+class StaffAccessEvent(Base):
+    __tablename__ = "staff_access_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    subject_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    event: Mapped[str] = mapped_column(String(32))
+    previous_role: Mapped[str] = mapped_column(String(32))
+    new_role: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class Address(Base):
@@ -271,9 +283,14 @@ class Payment(Base):
     status: Mapped[str] = mapped_column(String(32), default="CONFIRMED")
     operation_key: Mapped[str] = mapped_column(String(64))
     actor_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    receipt_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id", name="fk_payment_refund_receipt"))
+    processed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", name="fk_payment_processed_by"))
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    refund_reference_key: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     __table_args__ = (
         UniqueConstraint("order_id", "operation_key", name="uq_payment_operation"),
+        UniqueConstraint("refund_reference_key", name="uq_payment_refund_reference"),
         CheckConstraint("amount_paise > 0", name="ck_payment_amount_positive"),
     )
 

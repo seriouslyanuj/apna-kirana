@@ -31,7 +31,7 @@ def enqueue_order_update(db: Session, order: Order, event: str) -> None:
     available_at = datetime.utcnow().replace(microsecond=0)
     db.add(EmailNotification(user_id=order.user_id, order_number=order.order_number, event=event, available_at=available_at))
     if event == "PLACED":
-        owners = db.scalars(select(User.id).where(User.role == "admin", User.is_active.is_(True), User.email.is_not(None)))
+        owners = db.scalars(select(User.id).where(User.role == "shopkeeper", User.is_active.is_(True), User.email.is_not(None)))
         db.add_all(EmailNotification(user_id=owner, order_number=order.order_number, event="OWNER_ORDER", available_at=available_at) for owner in owners)
 
 
@@ -53,7 +53,7 @@ def deliver_next() -> bool:
         db.commit()
         user = db.get(User, queued.user_id)
         try:
-            if user and user.email and user.is_active:
+            if user and user.email and user.is_active and (queued.event != "OWNER_ORDER" or user.role == "shopkeeper"):
                 subject = MESSAGES[queued.event][1 if user.locale == "hi" else 0]
                 message = EmailMessage()
                 message["From"] = settings.smtp_from_email

@@ -13,7 +13,13 @@ type Product = {
 type Category = { id: number; name_en: string; name_hi: string; is_active: boolean; is_featured: boolean; display_order: number; image_url: string | null }
 type Order = {
   id: number; order_number: string; status: string; payment_status: string; delivery_date: string
-  total_paise: number; received_paise: number; refunded_paise: number; outstanding_paise: number; available_transitions: string[]
+  total_paise: number; adjusted_total_paise: number; received_paise: number; refunded_paise: number; outstanding_paise: number; available_transitions: string[]
+}
+type Refund = { id: number; receipt_id: number | null; amount_paise: number; method: string; reason: string | null; reference: string | null; status: 'PENDING' | 'CONFIRMED' | 'CANCELLED' }
+type RefundOptions = {
+  receipts: { id: number; method: string; amount_paise: number; refundable_paise: number }[]
+  pending_refund: Refund | null
+  history: Refund[]
 }
 type Delivery = {
   batch: { id: number; status: string; delivery_date: string } | null
@@ -36,6 +42,11 @@ const copy = {
     status: 'Status', received: 'Received', refunded: 'Refunded', outstanding: 'Outstanding', paidNet: 'Net collections', any: 'All statuses',
     collection: 'Record collection', refund: 'Record refund', paymentMethod: 'Payment method', cash: 'Cash', upi: 'UPI', reference: 'Reference (optional)',
     amount: 'Amount (₹)', reason: 'Reason', confirmRefund: 'Confirm this refund after returning the money to the customer?',
+    originalPayment: 'Original payment', prepareRefund: 'Prepare refund', confirmPayout: 'Confirm payout', cancelRefund: 'Cancel pending refund',
+    confirmCancelRefund: 'Cancel this refund? Only cancel when the money has not been returned.', refundPending: 'Payout pending', refundHistory: 'Refund history',
+    refundPaid: 'Paid', refundCancelled: 'Cancelled', refundedOrderTotal: 'Adjusted order total', upiPayoutReference: 'UPI payout reference',
+    refundInstructions: 'Return the money once, then confirm the payout. If the result is uncertain, check the original transfer.',
+    noRefundablePayment: 'This order has no refundable payment.', refundable: 'Refundable',
     confirmReceipt: 'Confirm that you have received this payment?', date: 'Delivery date', noBatch: 'No delivery batch for this date.',
     prepare: 'Create batch from packed orders', start: 'Start delivery', close: 'Close batch', dispatch: 'Dispatch stop',
     failed: 'Mark failed', failureReason: 'Delivery failure reason', call: 'Call customer', map: 'Open directions',
@@ -60,6 +71,11 @@ const copy = {
     status: 'स्थिति', received: 'प्राप्त राशि', refunded: 'लौटाई गई राशि', outstanding: 'बकाया', paidNet: 'शुद्ध प्राप्त राशि', any: 'सभी स्थितियाँ',
     collection: 'भुगतान दर्ज करें', refund: 'रिफंड दर्ज करें', paymentMethod: 'भुगतान का तरीका', cash: 'नकद', upi: 'यूपीआई', reference: 'संदर्भ (वैकल्पिक)',
     amount: 'राशि (₹)', reason: 'कारण', confirmRefund: 'क्या ग्राहक को पैसे वापस कर दिए गए हैं?', confirmReceipt: 'क्या भुगतान मिल गया है?',
+    originalPayment: 'मूल भुगतान', prepareRefund: 'रिफंड तैयार करें', confirmPayout: 'भुगतान की पुष्टि करें', cancelRefund: 'लंबित रिफंड रद्द करें',
+    confirmCancelRefund: 'रिफंड रद्द करें? पैसे वापस न किए हों तभी रद्द करें।', refundPending: 'रिफंड भुगतान बाकी', refundHistory: 'रिफंड का इतिहास',
+    refundPaid: 'राशि लौटा दी गई', refundCancelled: 'रद्द', refundedOrderTotal: 'समायोजित ऑर्डर राशि', upiPayoutReference: 'यूपीआई रिफंड संदर्भ',
+    refundInstructions: 'राशि एक बार लौटाएँ, फिर पुष्टि करें। स्थिति तय न हो तो मूल लेन-देन जाँचें।',
+    noRefundablePayment: 'इस ऑर्डर में लौटाने योग्य भुगतान नहीं है।', refundable: 'लौटाने योग्य राशि',
     date: 'डिलीवरी की तारीख', noBatch: 'इस तारीख के लिए कोई डिलीवरी बैच नहीं है।', prepare: 'पैक किए ऑर्डर का बैच बनाएँ', start: 'डिलीवरी शुरू करें', close: 'बैच बंद करें', dispatch: 'डिलीवरी के लिए भेजें',
     failed: 'डिलीवरी असफल दर्ज करें', failureReason: 'डिलीवरी असफल होने का कारण', call: 'ग्राहक को कॉल करें', map: 'रास्ता देखें',
     shopName: 'दुकान का नाम', shopPhone: 'दुकान का फ़ोन', village: 'गाँव', areas: 'डिलीवरी वाले गाँव (अल्पविराम से अलग)', pins: 'डिलीवरी पिन कोड (अल्पविराम से अलग)',
@@ -302,7 +318,7 @@ function StockForm({ request, operationKey, product, onSave }: { request: Reques
   </form>
 }
 
-function PaymentForm({ request, operationKey, order, refund, onSave }: { request: Request; operationKey: () => string; order: Order; refund: boolean; onSave: () => void }) {
+function PaymentForm({ request, operationKey, order, onSave }: { request: Request; operationKey: () => string; order: Order; onSave: () => void }) {
   const { t, text } = useOwnerCopy()
   const operation = useOperationKey(operationKey)
   const [pending, setPending] = useState(false)
@@ -313,24 +329,104 @@ function PaymentForm({ request, operationKey, order, refund, onSave }: { request
     setError('')
     try {
       const amount = toPaise(getText(form, 'amount'))
-      const allowed = refund ? order.received_paise - order.refunded_paise : order.outstanding_paise
-      if (!amount || amount > allowed) throw new Error('invalidMoney')
-      if (!window.confirm(refund ? text.confirmRefund : text.confirmReceipt)) return
+      if (!amount || amount > order.outstanding_paise) throw new Error('invalidMoney')
+      if (!window.confirm(text.confirmReceipt)) return
       setPending(true)
-      const payload = { amount_paise: amount, method: getText(form, 'method'), reference: getText(form, 'reference') || null, ...(refund && { reason: getText(form, 'reason') }) }
-      await request(`/admin/orders/${order.id}/${refund ? 'refunds' : 'payments'}`, { method: 'POST', body: JSON.stringify({ ...payload, operation_key: operation.for(payload) }) })
+      const payload = { amount_paise: amount, method: getText(form, 'method'), reference: getText(form, 'reference') || null }
+      await request(`/shopkeeper/orders/${order.id}/payments`, { method: 'POST', body: JSON.stringify({ ...payload, operation_key: operation.for(payload) }) })
       onSave()
     } catch (err) { setError(err instanceof Error && err.message !== 'invalidMoney' ? err.message : text.invalidMoney) } finally { setPending(false) }
   }
   return <form className="form-card" onSubmit={submit}>
-    <h3>{order.order_number} · {refund ? text.refund : text.collection}</h3>
+    <h3>{order.order_number} · {text.collection}</h3>
     <label>{text.amount}<input name="amount" inputMode="decimal" required /></label>
     <label>{text.paymentMethod}<select name="method"><option value="cash">{text.cash}</option><option value="upi">{text.upi}</option></select></label>
     <label>{text.reference}<input name="reference" maxLength={255} /></label>
-    {refund && <label>{text.reason}<textarea name="reason" maxLength={500} required /></label>}
     {error && <p className="error-message" role="alert">{error}</p>}
     <button className="primary-button" type="submit" disabled={pending}>{pending ? t('processing') : text.save}</button>
   </form>
+}
+
+function RefundForm({ request, operationKey, order, onSave }: { request: Request; operationKey: () => string; order: Order; onSave: () => void }) {
+  const { t, text } = useOwnerCopy()
+  const path = `/shopkeeper/orders/${order.id}/refunds`
+  const options = useResource<RefundOptions>(request, path)
+  const operation = useOperationKey(operationKey)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState('')
+  const pending = options.data?.pending_refund
+  const receipts = options.data?.receipts.filter(receipt => receipt.refundable_paise > 0) ?? []
+  const methodLabel = (method: string) => method === 'upi' ? text.upi : method === 'cash' ? text.cash : method
+  const prepare = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const form = new FormData(event.currentTarget)
+    setError('')
+    setSending(true)
+    try {
+      const receiptId = Number(form.get('receipt_id'))
+      const amount = toPaise(getText(form, 'amount'))
+      const receipt = receipts.find(receipt => receipt.id === receiptId)
+      if (!receipt || !amount || amount > receipt.refundable_paise) throw new Error('invalidMoney')
+      const payload = { receipt_id: receiptId, amount_paise: amount, method: getText(form, 'method'), reason: getText(form, 'reason') }
+      await request(path, { method: 'POST', body: JSON.stringify({ ...payload, operation_key: operation.for(payload) }) })
+      options.reload()
+    } catch (err) {
+      if (err instanceof Error && err.message === 'invalidMoney') setError(text.invalidMoney)
+      else {
+        setError((err as Error).message)
+        options.reload()
+      }
+    } finally { setSending(false) }
+  }
+
+  const finish = async (action: 'confirm' | 'cancel', reference?: string) => {
+    if (!pending || !window.confirm(action === 'confirm' ? text.confirmRefund : text.confirmCancelRefund)) return
+    setError('')
+    setSending(true)
+    try {
+      await request(`${path}/${pending.id}/${action}`, { method: 'POST', body: JSON.stringify({ reference: reference || null }) })
+      onSave()
+    } catch (err) {
+      setError((err as Error).message)
+      options.reload()
+    } finally { setSending(false) }
+  }
+
+  return <section className="form-card">
+    <h3>{order.order_number} · {text.refund}</h3>
+    <ResourceStatus {...options} />
+    {error && <p className="error-message" role="alert">{error}</p>}
+    {pending && <form onSubmit={event => {
+      event.preventDefault()
+      void finish('confirm', getText(new FormData(event.currentTarget), 'reference'))
+    }}>
+      <p><strong>{text.refundPending}</strong> · #{pending.id} · {rupees(pending.amount_paise)} · {methodLabel(pending.method)}</p>
+      <p>{pending.reason}</p>
+      <p>{text.refundInstructions}</p>
+      <label>{pending.method === 'upi' ? text.upiPayoutReference : text.reference}<input name="reference" required={pending.method === 'upi'} maxLength={255} /></label>
+      <div className="owner-actions">
+        <button className="primary-button" type="submit" disabled={sending || options.loading}>{text.confirmPayout}</button>
+        <button className="icon-button" type="button" disabled={sending || options.loading} onClick={() => void finish('cancel')}>{text.cancelRefund}</button>
+      </div>
+    </form>}
+    {options.data && !pending && (receipts.length ? <form onSubmit={prepare}>
+      <label>{text.originalPayment}<select name="receipt_id" defaultValue="" required>
+        <option value="" disabled>{text.choose}</option>
+        {receipts.map(receipt => <option key={receipt.id} value={receipt.id}>#{receipt.id} · {methodLabel(receipt.method)} · {rupees(receipt.amount_paise)} · {text.refundable} {rupees(receipt.refundable_paise)}</option>)}
+      </select></label>
+      <label>{text.amount}<input name="amount" inputMode="decimal" required /></label>
+      <label>{text.paymentMethod}<select name="method"><option value="cash">{text.cash}</option><option value="upi">{text.upi}</option></select></label>
+      <label>{text.reason}<textarea name="reason" maxLength={500} required /></label>
+      <button className="primary-button" type="submit" disabled={sending || options.loading}>{sending ? t('processing') : text.prepareRefund}</button>
+    </form> : <p>{text.noRefundablePayment}</p>)}
+    {!!options.data?.history.length && <div>
+      <h4>{text.refundHistory}</h4>
+      <ul>{options.data.history.map(refund => <li key={refund.id}>
+        #{refund.id} · {rupees(refund.amount_paise)} · {refund.status === 'CONFIRMED' ? text.refundPaid : text.refundCancelled}
+        {refund.reference && ` · ${refund.reference}`}
+      </li>)}</ul>
+    </div>}
+  </section>
 }
 
 function OrderTotals({ orders }: { orders: Order[] }) {
@@ -372,17 +468,22 @@ function Orders({ request, operationKey }: { request: Request; operationKey: () 
       <label>{text.date}<input type="date" value={date} onChange={event => setDate(event.target.value)} /></label>
     </div>
     {visible && <OrderTotals orders={visible} />}
-    {payment && <PaymentForm key={payment.order.id + String(payment.refund)} request={request} operationKey={operationKey} {...payment} onSave={() => { setPayment(null); orders.reload(); setMessage(text.receiptSaved) }} />}
+    {payment && (payment.refund
+      ? <RefundForm key={payment.order.id} request={request} operationKey={operationKey} order={payment.order} onSave={() => { setPayment(null); orders.reload(); setMessage(text.saved) }} />
+      : <PaymentForm key={payment.order.id} request={request} operationKey={operationKey} order={payment.order} onSave={() => { setPayment(null); orders.reload(); setMessage(text.receiptSaved) }} />)}
     {visible && !visible.length && <p>{text.noOrders}</p>}
     <div className="admin-list">{visible?.map(order => (
       <article className="admin-row owner-order" key={order.id}>
-        <div><strong>{order.order_number}</strong><p>{t('statuses.' + order.status)} · {order.delivery_date || '—'}</p><p>{rupees(order.total_paise)} · {t('paymentStatuses.' + order.payment_status)}</p><small>{text.outstanding} {rupees(order.outstanding_paise)}</small></div>
+        <div><strong>{order.order_number}</strong><p>{t('statuses.' + order.status)} · {order.delivery_date || '—'}</p><p>{rupees(order.total_paise)} · {t('paymentStatuses.' + order.payment_status)}</p>
+          {order.refunded_paise > 0 && <small>{text.refundedOrderTotal} {rupees(order.adjusted_total_paise)} · </small>}
+          <small>{text.outstanding} {rupees(order.outstanding_paise)}</small>
+        </div>
         <div className="owner-actions">
           {order.available_transitions.filter(status => ['CONFIRMED', 'PACKING', 'READY_FOR_DELIVERY', 'CANCELLED'].includes(status)).map(status => (
             <button className="icon-button" type="button" key={status} disabled={pending || orders.loading} onClick={() => void update(order, status)}>{t('statuses.' + status)}</button>
           ))}
           {order.outstanding_paise > 0 && <button className="icon-button" type="button" onClick={() => { setPayment({ order, refund: false }); setMessage('') }}>{text.collection}</button>}
-          {order.received_paise > order.refunded_paise && <button className="icon-button" type="button" onClick={() => { setPayment({ order, refund: true }); setMessage('') }}>{text.refund}</button>}
+          {order.received_paise > 0 && <button className="icon-button" type="button" onClick={() => { setPayment({ order, refund: true }); setMessage('') }}>{text.refund}</button>}
         </div>
       </article>
     ))}</div>
@@ -554,8 +655,8 @@ export function OwnerPortal({ request, operationKey }: { request: Request; opera
   const tab = tabs.find(key => key === part)
   return <main>
     <div className="admin-shell">
-      <nav className="admin-sidebar" aria-label={t('adminTitle')}>
-        {tabs.map(key => <NavLink key={key} to={key === 'dashboard' ? '/admin' : '/admin/' + key} end>{text[key]}</NavLink>)}
+      <nav className="admin-sidebar" aria-label={t('shopkeeperTitle')}>
+        {tabs.map(key => <NavLink key={key} to={key === 'dashboard' ? '/shopkeeper' : '/shopkeeper/' + key} end>{text[key]}</NavLink>)}
       </nav>
       <section className="admin-content">
         <h1>{tab ? text[tab] : t('notFound')}</h1>
@@ -566,7 +667,7 @@ export function OwnerPortal({ request, operationKey }: { request: Request; opera
         {tab === 'delivery' && <DeliveryPage request={request} />}
         {tab === 'reconciliation' && <Reconciliation request={request} />}
         {tab === 'settings' && <ShopSettings request={request} />}
-        {!tab && <Link className="primary-button" to="/admin">{text.dashboard}</Link>}
+        {!tab && <Link className="primary-button" to="/shopkeeper">{text.dashboard}</Link>}
       </section>
     </div>
   </main>

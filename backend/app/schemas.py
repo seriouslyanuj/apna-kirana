@@ -28,6 +28,10 @@ class EmailLoginVerify(StrictSchema):
     guest_key: str | None = Field(default=None, min_length=16, max_length=64)
 
 
+class ShopkeeperGrant(StrictSchema):
+    email: EmailStr
+
+
 class ProfileUpdate(StrictSchema):
     full_name: str | None = Field(default=None, min_length=2, max_length=255)
     phone: str | None = None
@@ -178,11 +182,22 @@ class PaymentCreate(StrictSchema):
 
 
 class RefundCreate(StrictSchema):
+    receipt_id: int = Field(gt=0)
     amount_paise: int = Field(gt=0)
-    method: Literal["cash", "upi", "other"]
+    method: Literal["cash", "upi"]
     operation_key: str = Field(min_length=16, max_length=64)
-    reference: str | None = Field(default=None, max_length=255)
     reason: str = Field(min_length=1, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def check_reason(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("A refund reason is required")
+        return value.strip()
+
+
+class RefundConfirmation(StrictSchema):
+    reference: str | None = Field(default=None, max_length=255)
 
 
 class DeliveryBatchCreate(StrictSchema):
