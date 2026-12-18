@@ -95,4 +95,6 @@ The production backend refuses the development secret, demo login, and non-HTTPS
 
 ## Figma assets
 
-Figma design access was not available in this workspace. The implementation follows the supplied specifications and brand tokens, with semantic fallback category artwork. Replace category and product images from the admin integrations when Figma exports are available.
+The storefront includes the original Figma category illustrations and supports shop-specific product images. See the [original Figma reference](docs/chat-handoff/docs/FIGMA_HANDOFF.md).
+
+For current findings and release checks, see the [codebase audit](docs/CODEBASE_AUDIT_2026-12-18.md).
