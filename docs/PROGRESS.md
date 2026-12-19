@@ -22,6 +22,14 @@ Follow-up Chrome checks verified icons and accessible names, desktop hover and E
 - Frontend type checking, production build, lint and five Chrome Playwright scenarios passed. Tests covered desktop, tablet, narrow portrait and short landscape, the email verification screen, and a seeded owner and customer journey through upload, restock/sale, guest merge, GPS denial, map pin selection with fixture tiles, quote review, checkout recovery after reload, receipts, UPI collection/refund, dispatch, close-out and reconciliation. The live MySQL-backed storefront served all 22 category illustrations without horizontal overflow at 320, 390, 768 and 1440 px. The remote CI run remains pending.
 - Lot/expiry stock tracking and rescheduling a failed stop into a later batch remain open. Real Android, TalkBack, browser zoom, slow networks, full contrast, a live map provider, SMTP mail and OCI preproduction still require environment verification. The local browser suite uses fixtures and does not send real email.
 
+## Three roles and Shopkeeper refunds · 19 December 2026
+
+- Admin handles staff and audit access, Shopkeeper runs catalogue, inventory, delivery, and payments, and Customer retains access to their own shopping records. Staff roles use verified Google accounts. Changes to staff access revoke existing sessions and record the actor and affected account.
+- Shopkeeper can prepare a receipt-linked cash or UPI refund, recover it after reload, and confirm the actual payout. Duplicate UPI payout references are rejected. A confirmed refund reduces the adjusted order total and leaves inventory and delivery status independent. Admin can review refunds and daily collection totals.
+- Fresh MySQL migration and upgrade from the actual `0007_email_notifications` code passed on disposable databases. The upgrade preserved synthetic order and payment history, reassigned the legacy shop operator, and revoked its old session. Local development MySQL advanced to `0009_audited_refunds` with 49 existing products and the original user, order, and payment counts preserved.
+- Provisioned the first local Admin after a real Google sign-in. Verified the bootstrap audit record and revocation of the earlier session. The first Shopkeeper still needs to be enrolled through Staff management.
+- All 40 backend tests passed on both SQLite and disposable MySQL. Frontend lint, production build, and six Chrome scenarios passed. Browser checks covered Admin staff grant/revoke, separate Shopkeeper and Customer sessions, and refund confirmation, review, and collection summaries. OCI and live payments remain outside this verification.
+
 ## MySQL transition · 11 December 2026
 
 - MySQL is the default for local development, Compose and CI. This user-approved change supersedes the PostgreSQL target in the original handoff. MySQL 9.1.0 on Windows was verified with InnoDB and `utf8mb4`. Compose and CI configure MySQL 8.4.

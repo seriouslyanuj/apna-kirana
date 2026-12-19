@@ -1214,6 +1214,17 @@ def admin_orders(_admin: User = Depends(shopkeeper_user), db: Session = Depends(
 
 @shopkeeper_router.get("/reconciliation")
 def reconcile_payments(day: date, _admin: User = Depends(shopkeeper_user), db: Session = Depends(get_db)):
+    return {"day": day.isoformat(), "methods": daily_payment_totals(day, db)}
+
+
+@app.get("/api/v1/admin/daily-collections")
+def admin_daily_collections(response: Response, _admin: User = Depends(admin_user), db: Session = Depends(get_db)):
+    response.headers["Cache-Control"] = "no-store"
+    day = datetime.now(ZoneInfo(settings.business_timezone)).date()
+    return [{"method": method, **amounts} for method, amounts in daily_payment_totals(day, db).items()]
+
+
+def daily_payment_totals(day: date, db: Session) -> dict[str, dict[str, int]]:
     local = ZoneInfo(settings.business_timezone)
     start = datetime.combine(day, time.min, tzinfo=local)
     end = start + timedelta(days=1)
@@ -1225,8 +1236,8 @@ def reconcile_payments(day: date, _admin: User = Depends(shopkeeper_user), db: S
     totals: dict[str, dict[str, int]] = {method: {"received_paise": 0, "refunded_paise": 0} for method in ("cash", "upi")}
     for method, kind, amount in rows:
         entry = totals.setdefault(method, {"received_paise": 0, "refunded_paise": 0})
-        entry["refunded_paise" if kind == "REFUND" else "received_paise"] = amount
-    return {"day": day.isoformat(), "methods": totals}
+        entry["refunded_paise" if kind == "REFUND" else "received_paise"] = int(amount)
+    return totals
 
 
 @shopkeeper_router.post("/orders/{order_id}/status")

@@ -392,7 +392,7 @@ function RefundForm({ request, operationKey, order, onSave }: { request: Request
     } finally { setSending(false) }
   }
 
-  return <section className="form-card">
+  return <section className="form-card refund-card">
     <h3>{order.order_number} · {text.refund}</h3>
     <ResourceStatus {...options} />
     {error && <p className="error-message" role="alert">{error}</p>}

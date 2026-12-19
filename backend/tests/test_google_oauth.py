@@ -13,8 +13,8 @@ from sqlalchemy import update
 
 from app.core import google_oauth
 from app.core.config import settings
-from app.db.models import GoogleLoginAttempt, User
-from app.main import app
+from app.db.models import GoogleIdentity, GoogleLoginAttempt, User
+from app.main import app, token_digest
 
 
 @pytest.fixture
@@ -73,6 +73,21 @@ def test_google_does_not_link_an_existing_account_by_email(google_config, monkey
     with TestClient(app, base_url="http://localhost:8000") as client:
         assert callback(client, start_login(client)).headers["location"].endswith("?google=account")
         assert client.get("/api/v1/auth/me").status_code == 401
+
+
+@pytest.mark.parametrize(("role", "destination"), [("admin", "/admin"), ("shopkeeper", "/shopkeeper")])
+def test_google_staff_redirect_uses_persisted_role(google_config, monkeypatch, isolated_database, role, destination):
+    subject, email = "verified-staff-subject", "verified-staff@example.com"
+    with isolated_database() as db:
+        user = User(email=email, role=role)
+        db.add(user)
+        db.flush()
+        db.add(GoogleIdentity(subject=token_digest(subject), user_id=user.id))
+        db.commit()
+    monkeypatch.setattr(google_oauth, "verified_profile", lambda *_: (subject, email, None))
+    with TestClient(app, base_url="http://localhost:8000") as client:
+        assert callback(client, start_login(client)).headers["location"] == settings.frontend_url + destination
+        assert client.get("/api/v1/auth/me").json()["role"] == role
 
 
 def test_google_requires_original_browser_and_unexpired_state(google_config, monkeypatch, isolated_database):

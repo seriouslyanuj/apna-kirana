@@ -45,17 +45,23 @@ Changing the connection creates no copy of data from an earlier SQLite or Postgr
 4. From `backend/`, run `python -m alembic upgrade head` on the intended development database before restarting the backend. Open `http://localhost:5173/login` and choose **Sign in with Google**. Try adding an item before signing in, then verify it appears in the signed-in cart.
 5. For staging, register its exact HTTPS callback with a separate client. Use the same hostname for the frontend and callback, inject the credentials into the service, and verify sign-in and logout through the deployed proxy.
 
-Use a Google account whose email has no existing local account when testing first sign-in. The app will not attach Google to an existing account based on matching email. For a new owner, sign in with Google as a customer first, run the owner provisioning command below for that verified account, and then sign in again. Existing unlinked accounts need a separate verified linking flow.
+For a first Google sign-in, use an email address that has no existing local account. Google identities are linked by verified Google account ID. An existing unlinked account needs a separate verified recovery or linking process.
 
 ## Development login and owner provisioning
 
-Development login is disabled by default. It requires `APP_ENV=development` (or `dev`) and `DEV_LOGIN_ENABLED=true`. It serves active customer accounts only. Authenticated API requests use the session cookie. Send the `ak_csrf` cookie value as `X-CSRF-Token` for writes. Provision an owner account through the protected management command:
+Development login is disabled by default. It requires `APP_ENV=development` (or `dev`) and `DEV_LOGIN_ENABLED=true`. It serves active customer accounts only. Authenticated API requests use the session cookie. Send the `ak_csrf` cookie value as `X-CSRF-Token` for writes.
 
-```powershell
-python -m app.cli create-admin owner@example.com --name "Shop Owner"
-```
+1. Apply `python -m alembic upgrade head` from `backend/`. Revision `0008_staff_roles` maps the former `admin` role to `shopkeeper`, records the change, and ends the affected sessions. Revision `0009_audited_refunds` adds refund receipt and payout fields.
+2. Sign in once with Google using the intended Admin account. From `backend/`, bootstrap that verified account using your own email address.
 
-Google sign-in requires environment-specific credentials and live verification. Passwordless email can run alongside Google when authenticated SMTP is configured.
+   ```powershell
+   python -m app.cli bootstrap-admin admin@example.com
+   ```
+
+3. Sign in again and open `/admin`. The future Shopkeeper signs in with a separate Google account. Enter that verified email in **Staff management** and grant Shopkeeper access. The Shopkeeper signs in again and opens `/shopkeeper` for products, stock, orders, and deliveries.
+4. A separate Customer account uses `/account`, checkout, and receipts. Passwordless email can serve customers when SMTP is configured.
+
+To refund an order, the Shopkeeper opens **Orders**, selects the original receipt, and prepares the refund. The saved record survives a page reload. Return the money in cash or UPI, then confirm the payout. Include the UPI transaction reference for a UPI refund. The Admin can review refund history and daily collections in `/admin`.
 
 ## Email sign-in and notifications
 

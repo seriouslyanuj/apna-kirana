@@ -1,12 +1,12 @@
 # Apna Kirana roles and authorization plan
 
-Proposed for local development on `dev`. Apna Kirana has no production deployment. This changes the original two-role design because the administrator and shopkeeper now have distinct responsibilities. The current `admin` role combines those duties. [Current backend guard](../backend/app/main.py#L155) · [Original requirements](chat-handoff/docs/PRD.md)
+Implemented for local development on `dev`. The previous `admin` role combined administration with shop operations. Those responsibilities now have separate roles and server-side checks. [Backend authorization](../backend/app/main.py#L159) · [Original requirements](chat-handoff/docs/PRD.md)
 
 ## Roles and accounts
 
 Use three registered roles with one role per account for the single-shop launch. Guest access is an unauthenticated state. Use named accounts for each staff member so changes can be traced to the person who made them. A pilot needs one Admin, one Shopkeeper, and one Customer account. Use a second Customer in automated tests to verify that orders and addresses are private. If the same person administers and operates the shop, use separate accounts for those duties. That limits the privileges of the daily session. Independent approval requires a second person. [NIST role-based access control](https://csrc.nist.gov/Projects/Role-Based-Access-Control/faqs) · [OWASP authorization guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)
 
-## Proposed permission matrix
+## Permission matrix
 
 | Operation | Admin | Shopkeeper | Customer | Guest |
 |---|---|---|---|---|
@@ -17,12 +17,12 @@ Use three registered roles with one role per account for the single-shop launch.
 | View orders and customer contact/address details needed for fulfilment | — | Yes | Own orders | — |
 | Pack, dispatch, and complete delivery | — | Yes | — | — |
 | Record cash or UPI received and reconcile daily collections | Summary | Yes | Own receipts | — |
-| Refunds | Review and approve requests | Request and record money actually returned after approval | See own refund status | — |
-| Edit hours, delivery areas, fees, cutoff, and capacity | View | Yes | — | — |
-| Provision or deactivate shopkeepers, revoke staff sessions, review audit events | Yes | — | — | — |
+| Refunds | Review the refund history | Prepare a refund against a receipt and confirm the actual payout | See own refund status | — |
+| Edit hours, delivery areas, fees, cutoff, and capacity | — | Yes | — | — |
+| Grant or remove shopkeeper access, revoke affected sessions, review audit events | Yes | — | — | — |
 | Manage OCI, deployment secrets, and the database | Infrastructure access outside the application | — | — | — |
 
-The refund approval split is a proposed business policy. If the shop has only one operator, confirm how refunds should be handled before enabling mandatory independent approval. The existing refund route records a refund directly, so approval requires a persisted workflow and a server-side state check. [Current refund route](../backend/app/main.py#L1252)
+The approved policy is direct Shopkeeper refunds with an audit trail and Admin review. A saved refund intent records the original receipt and survives reload. Confirm it after the payout. A credit reduces the adjusted order total, with the original collection and the refund both retained in the ledger.
 
 ## How authorization works
 
@@ -37,4 +37,4 @@ The refund approval split is a proposed business policy. If the shop has only on
 2. Apply the permission matrix to backend routes and queries. Add tests for anonymous access, all three roles, another customer’s records, disabled users, old sessions after role changes, and direct API requests that bypass navigation. Verify that a Shopkeeper cannot grant roles or approve a refund, and an Admin cannot use day-to-day shop actions without a separately authorized Shopkeeper account.
 3. In the browser, invite a Shopkeeper from the Admin account. Publish one item from the Shopkeeper account. In a separate Customer session, find the item, add it to the cart, and place an order. Confirm that each account sees the appropriate dashboard and only the data it needs.
 
-The permission matrix and refund policy are the proposed scope for implementation. This plan makes no application or database changes.
+See the [local account setup](../README.md#development-login-and-owner-provisioning) and [development progress](PROGRESS.md) for implementation and verification status.

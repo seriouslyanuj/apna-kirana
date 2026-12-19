@@ -10,10 +10,12 @@ type Refund = {
   status: 'PENDING' | 'CONFIRMED' | 'CANCELLED'; reason: string | null; reference: string | null
   actor: string; processed_by: string | null; created_at: string; processed_at: string | null
 }
+type CollectionTotal = { method: string; received_paise: number; refunded_paise: number }
 
 const labels = {
   en: {
     staff: 'Staff management', audit: 'Access history', refunds: 'Refund review',
+    collections: 'Today’s collections', received: 'Received', refunded: 'Refunded', net: 'Net collection',
     email: 'Verified Google account email', grant: 'Grant shopkeeper access', revoke: 'Remove shopkeeper access',
     confirm: 'Remove shopkeeper access for', added: 'Shopkeeper access granted. The account can sign in again to enter store management.',
     removed: 'Shopkeeper access removed and sessions ended.', admin: 'Admin', shopkeeper: 'Shopkeeper',
@@ -21,9 +23,13 @@ const labels = {
     actor: 'Changed by', subject: 'Account', system: 'Maintenance command', processedBy: 'Processed by', reference: 'Reference', reason: 'Reason',
     pending: 'Pending payout', confirmed: 'Paid', cancelled: 'Cancelled', cash: 'Cash', upi: 'UPI',
     bootstrapped: 'First administrator assigned', granted: 'Shopkeeper access granted', revoked: 'Shopkeeper access removed',
+    migrated: 'Existing shop operator moved to Shopkeeper', loadFailed: 'Could not load these records.',
+    signInFirst: 'Ask the shopkeeper to sign in with Google first.', separateAccount: 'Use a separate account for shopkeeper access.',
+    staffMissing: 'This account no longer has shopkeeper access.', invalidEmail: 'Enter a valid email address.', updateFailed: 'Could not update shopkeeper access.',
   },
   hi: {
     staff: 'स्टाफ़ प्रबंधन', audit: 'पहुँच का इतिहास', refunds: 'रिफंड की समीक्षा',
+    collections: 'आज की प्राप्ति', received: 'प्राप्त राशि', refunded: 'लौटाई गई राशि', net: 'शुद्ध प्राप्ति',
     email: 'सत्यापित Google खाते का ईमेल', grant: 'दुकानदार की पहुँच दें', revoke: 'दुकानदार की पहुँच हटाएँ',
     confirm: 'इस खाते की दुकानदार पहुँच हटाएँ', added: 'दुकानदार की पहुँच दी गई। दुकान प्रबंधन खोलने के लिए खाते से दोबारा साइन इन करें।',
     removed: 'दुकानदार की पहुँच हटा दी गई और सत्र समाप्त कर दिए गए।', admin: 'व्यवस्थापक', shopkeeper: 'दुकानदार',
@@ -31,6 +37,9 @@ const labels = {
     actor: 'बदलाव करने वाला', subject: 'खाता', system: 'रखरखाव कमांड', processedBy: 'दर्ज करने वाला', reference: 'संदर्भ', reason: 'कारण',
     pending: 'राशि लौटाना बाकी', confirmed: 'राशि लौटा दी गई', cancelled: 'रद्द', cash: 'नकद', upi: 'यूपीआई',
     bootstrapped: 'पहला व्यवस्थापक नियुक्त किया गया', granted: 'दुकानदार की पहुँच दी गई', revoked: 'दुकानदार की पहुँच हटाई गई',
+    migrated: 'मौजूदा दुकान संचालक को दुकानदार की भूमिका दी गई', loadFailed: 'ये रिकॉर्ड लोड नहीं हो सके।',
+    signInFirst: 'दुकानदार से पहले Google से साइन इन करने को कहें।', separateAccount: 'दुकानदार की पहुँच के लिए अलग खाते का इस्तेमाल करें।',
+    staffMissing: 'इस खाते में अब दुकानदार की पहुँच नहीं है।', invalidEmail: 'सही ईमेल पता दर्ज करें।', updateFailed: 'दुकानदार की पहुँच बदली नहीं जा सकी।',
   },
 }
 
@@ -63,10 +72,10 @@ function useAdminList<T>(request: Request, path: string) {
 }
 
 function ListStatus({ loading, error, reload }: { loading: boolean; error?: string; reload: () => void }) {
-  const { t } = useAdminCopy()
+  const { t, text } = useAdminCopy()
   if (loading) return <p role="status">{t('loading')}</p>
   if (!error) return null
-  return <div className="error-message"><p role="alert">{error}</p><button className="icon-button" type="button" onClick={reload}>{t('retry')}</button></div>
+  return <div className="error-message"><p role="alert">{text.loadFailed}</p><button className="icon-button" type="button" onClick={reload}>{t('retry')}</button></div>
 }
 
 function StaffManagement({ request }: { request: Request }) {
@@ -74,10 +83,10 @@ function StaffManagement({ request }: { request: Request }) {
   const staff = useAdminList<Staff>(request, '/admin/staff')
   const [email, setEmail] = useState('')
   const [pending, setPending] = useState(false)
-  const [error, setError] = useState('')
-  const [success, setSuccess] = useState('')
+  const [error, setError] = useState<'' | 'signInFirst' | 'separateAccount' | 'staffMissing' | 'invalidEmail' | 'updateFailed'>('')
+  const [success, setSuccess] = useState<'' | 'added' | 'removed'>('')
 
-  async function changeAccess(path: string, options: RequestInit, message: string) {
+  async function changeAccess(path: string, options: RequestInit, message: 'added' | 'removed') {
     setPending(true)
     setError('')
     setSuccess('')
@@ -87,7 +96,12 @@ function StaffManagement({ request }: { request: Request }) {
       staff.reload()
       return true
     } catch (failure) {
-      setError((failure as Error).message)
+      const status = failure instanceof Error && 'status' in failure ? failure.status : undefined
+      if (status === 404) setError(message === 'added' ? 'signInFirst' : 'staffMissing')
+      else if (message === 'added' && status === 409) setError('separateAccount')
+      else if (message === 'added' && status === 422) setError('invalidEmail')
+      else setError('updateFailed')
+      if (message === 'removed' && status === 404) staff.reload()
       return false
     } finally {
       setPending(false)
@@ -97,14 +111,14 @@ function StaffManagement({ request }: { request: Request }) {
   async function grant(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (pending || !email.trim()) return
-    const granted = await changeAccess('/admin/staff/shopkeepers', { method: 'POST', body: JSON.stringify({ email: email.trim() }) }, text.added)
+    const granted = await changeAccess('/admin/staff/shopkeepers', { method: 'POST', body: JSON.stringify({ email: email.trim() }) }, 'added')
     if (granted) setEmail('')
   }
 
   function revoke(account: Staff) {
     const accountLabel = account.email || account.name || String(account.id)
     if (!pending && window.confirm(`${text.confirm} ${accountLabel}?`)) {
-      void changeAccess(`/admin/staff/shopkeepers/${account.id}`, { method: 'DELETE' }, text.removed)
+      void changeAccess(`/admin/staff/shopkeepers/${account.id}`, { method: 'DELETE' }, 'removed')
     }
   }
 
@@ -113,8 +127,8 @@ function StaffManagement({ request }: { request: Request }) {
       <label>{text.email}<input type="email" maxLength={254} value={email} onChange={event => setEmail(event.target.value)} required disabled={pending} /></label>
       <button className="primary-button" disabled={pending}>{text.grant}</button>
     </form>
-    {success && <p className="notice" role="status">{success}</p>}
-    {error && <p className="error-message" role="alert">{error}</p>}
+    {success && <p className="notice" role="status">{text[success]}</p>}
+    {error && <p className="error-message" role="alert">{text[error]}</p>}
     <ListStatus {...staff} />
     {staff.rows?.length === 0 && <p>{text.noStaff}</p>}
     {Boolean(staff.rows?.length) && <ul className="admin-list access-list">{staff.rows?.map(account => (
@@ -135,7 +149,10 @@ function StaffManagement({ request }: { request: Request }) {
 function AccessHistory({ request }: { request: Request }) {
   const { text, locale } = useAdminCopy()
   const audit = useAdminList<AccessEvent>(request, '/admin/audit')
-  const events: Record<string, string> = { ADMIN_BOOTSTRAPPED: text.bootstrapped, SHOPKEEPER_GRANTED: text.granted, SHOPKEEPER_REVOKED: text.revoked }
+  const events: Record<string, string> = {
+    ADMIN_BOOTSTRAPPED: text.bootstrapped, SHOPKEEPER_GRANTED: text.granted,
+    SHOPKEEPER_REVOKED: text.revoked, SHOPKEEPER_MIGRATED: text.migrated,
+  }
   return <>
     <ListStatus {...audit} />
     {audit.rows?.length === 0 && <p>{text.noAudit}</p>}
@@ -180,7 +197,26 @@ function RefundReview({ request }: { request: Request }) {
   </>
 }
 
-const sections = ['staff', 'audit', 'refunds'] as const
+function CollectionSummary({ request }: { request: Request }) {
+  const { text, locale } = useAdminCopy()
+  const totals = useAdminList<CollectionTotal>(request, '/admin/daily-collections')
+  const money = new Intl.NumberFormat(locale, { style: 'currency', currency: 'INR' })
+  return <>
+    <ListStatus {...totals} />
+    {totals.rows && <ul className="admin-list access-list">{totals.rows.map(total => (
+      <li className="admin-row" key={total.method}>
+        <div>
+          <strong>{total.method === 'cash' || total.method === 'upi' ? text[total.method] : total.method}</strong>
+          <p>{text.received} · {money.format(total.received_paise / 100)}</p>
+          <p>{text.refunded} · {money.format(total.refunded_paise / 100)}</p>
+          <p>{text.net} · {money.format((total.received_paise - total.refunded_paise) / 100)}</p>
+        </div>
+      </li>
+    ))}</ul>}
+  </>
+}
+
+const sections = ['staff', 'audit', 'refunds', 'collections'] as const
 
 export function AdminPortal({ request }: { request: Request }) {
   const { t, text } = useAdminCopy()
@@ -196,6 +232,7 @@ export function AdminPortal({ request }: { request: Request }) {
         {section === 'staff' && <StaffManagement request={request} />}
         {section === 'audit' && <AccessHistory request={request} />}
         {section === 'refunds' && <RefundReview request={request} />}
+        {section === 'collections' && <CollectionSummary request={request} />}
         {!section && <Link className="primary-button" to="/admin">{text.staff}</Link>}
       </section>
     </div>

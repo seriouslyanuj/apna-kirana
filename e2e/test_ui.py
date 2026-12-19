@@ -354,6 +354,15 @@ def test_owner_stock_upload_customer_review_and_refund(app, browser):
         expect(page.get_by_text('Received ₹10.00', exact=True)).to_be_visible()
         expect(page.get_by_text('Refunded ₹2.00', exact=True)).to_be_visible()
 
+    with english_context(browser, viewport={'width': 1440, 'height': 900}) as admin:
+        admin.add_cookies(sessions['admin'])
+        review = admin.new_page()
+        review.goto(url + '/admin/refunds', wait_until='domcontentloaded')
+        expect(review.get_by_role('heading', name='Refund review')).to_be_visible()
+        expect(review.get_by_text('Reason · Price correction', exact=True)).to_be_visible()
+        review.get_by_role('link', name='Today’s collections').click()
+        expect(review.get_by_text('Received · ₹10.00', exact=True)).to_be_visible()
+
 
 def test_admin_manages_staff_without_shopkeeper_access(app, browser):
     url, sessions = app
