@@ -27,6 +27,18 @@ class User(Base):
     phone_verified_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     addresses: Mapped[list["Address"]] = relationship(back_populates="user")
+    __table_args__ = (CheckConstraint("role IN ('admin', 'shopkeeper', 'customer')", name="ck_users_role"),)
+
+
+class StaffAccessEvent(Base):
+    __tablename__ = "staff_access_events"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    actor_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    subject_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    event: Mapped[str] = mapped_column(String(32))
+    previous_role: Mapped[str] = mapped_column(String(32))
+    new_role: Mapped[str] = mapped_column(String(32))
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class Address(Base):
@@ -60,6 +72,42 @@ class OTPCode(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
+class GoogleIdentity(Base):
+    __tablename__ = "google_identities"
+    subject: Mapped[str] = mapped_column(String(64), primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
+
+
+class GoogleLoginAttempt(Base):
+    __tablename__ = "google_login_attempts"
+    state_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    browser_hash: Mapped[str] = mapped_column(String(64))
+    nonce: Mapped[str] = mapped_column(String(64))
+    verifier: Mapped[str] = mapped_column(String(128))
+    guest_key: Mapped[str | None] = mapped_column(String(64))
+    return_to: Mapped[str | None] = mapped_column(String(32))
+    expires_at: Mapped[datetime] = mapped_column(DateTime, index=True)
+
+
+class EmailLoginRate(Base):
+    __tablename__ = "email_login_rates"
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    window_started: Mapped[datetime] = mapped_column(DateTime)
+    last_requested: Mapped[datetime] = mapped_column(DateTime, index=True)
+    count: Mapped[int] = mapped_column(Integer)
+
+
+class EmailNotification(Base):
+    __tablename__ = "email_notifications"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"))
+    order_number: Mapped[str] = mapped_column(String(32))
+    event: Mapped[str] = mapped_column(String(32))
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    available_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+
 class Category(Base):
     __tablename__ = "categories"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -81,6 +129,7 @@ class Product(Base):
     slug: Mapped[str] = mapped_column(String(255), unique=True)
     category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
     brand: Mapped[str | None] = mapped_column(String(255))
+    search_aliases: Mapped[str | None] = mapped_column(String(500))
     description_en: Mapped[str | None] = mapped_column(Text)
     description_hi: Mapped[str | None] = mapped_column(Text)
     sku: Mapped[str] = mapped_column(String(64), unique=True)
@@ -133,6 +182,8 @@ class Order(Base):
     delivery_fee_paise: Mapped[int] = mapped_column(Integer, default=0)
     total_paise: Mapped[int] = mapped_column(Integer)
     delivery_date: Mapped[str | None] = mapped_column(String(32))
+    delivery_start_time: Mapped[str | None] = mapped_column(String(5))
+    delivery_end_time: Mapped[str | None] = mapped_column(String(5))
     idempotency_key: Mapped[str] = mapped_column(String(64))
     request_fingerprint: Mapped[str] = mapped_column(String(64))
     address_snapshot: Mapped[str] = mapped_column(Text)
@@ -227,13 +278,19 @@ class Payment(Base):
     method: Mapped[str] = mapped_column(String(32))
     amount_paise: Mapped[int] = mapped_column(Integer)
     reference: Mapped[str | None] = mapped_column(String(255))
+    note: Mapped[str | None] = mapped_column(String(500))
     kind: Mapped[str] = mapped_column(String(16), default="RECEIPT")
     status: Mapped[str] = mapped_column(String(32), default="CONFIRMED")
     operation_key: Mapped[str] = mapped_column(String(64))
     actor_user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    receipt_id: Mapped[int | None] = mapped_column(ForeignKey("payments.id", name="fk_payment_refund_receipt"))
+    processed_by_user_id: Mapped[int | None] = mapped_column(ForeignKey("users.id", name="fk_payment_processed_by"))
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime)
+    refund_reference_key: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     __table_args__ = (
         UniqueConstraint("order_id", "operation_key", name="uq_payment_operation"),
+        UniqueConstraint("refund_reference_key", name="uq_payment_refund_reference"),
         CheckConstraint("amount_paise > 0", name="ck_payment_amount_positive"),
     )
 

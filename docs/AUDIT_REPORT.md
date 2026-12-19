@@ -1,5 +1,7 @@
 # Apna Kirana independent audit
 
+The findings below describe the 5 December snapshot. The [11 December takeover report](CODEX_TAKEOVER.md) and [bug tracker](BUG_TRACKER.md) record subsequent implementation and verification.
+
 **5 December 2026 · Local Windows workspace · Release verdict: hold public deployment**
 
 The implementation is an early storefront and API prototype. A synthetic customer completed a single checkout against disposable SQLite, with stock reserved and payment pending. The owner cannot complete the product intake, physical sale, packing, delivery and settlement workflow through the UI. The public deployment configuration would expose development authentication. The reservation and order lifecycle also lack the safeguards required for real inventory.
@@ -50,7 +52,7 @@ The workspace was `D:\Projects\apna kirana`. Git reported that the directory was
 
 ### P3 · Low
 
-**P3-01 · Documentation and starter files obscure implementation status** · Confirmed by document and source review. [Implementation plan](IMPLEMENTATION_PLAN.md#completed-in-the-mvp-foundation) lists owner/customer screens and delivery/payment flows as complete at foundation level without indicating which are shells or API-only. It lists route guards as future work despite existing guards at [App.tsx](../frontend/src/App.tsx#L145). [Database ERD](DATABASE.md#core-relationships) lacks the target entities and describes a possible later store ID without tracking where the baseline expects store scoping. [Frontend README](../frontend/README.md#L1) and starter assets still describe generic Vite setup. **Fix and gate:** mark each milestone as verified, API-only, shell or planned, document deployment and schema decisions, and remove unreferenced starter assets when replacing the setup notes. Verify a collaborator can follow clean setup and distinguish completed features from pending work.
+**P3-01 · Documentation and starter files obscure implementation status** · Confirmed by document and source review. The original implementation plan (`docs/IMPLEMENTATION_PLAN.md` at `b3d63fa`) lists owner/customer screens and delivery/payment flows as complete at foundation level without indicating which are shells or API-only. It lists route guards as future work despite existing guards at [App.tsx](../frontend/src/App.tsx#L145). [Database ERD](DATABASE.md#core-relationships) lacks the target entities and describes a possible later store ID without tracking where the baseline expects store scoping. The original frontend README (`frontend/README.md` at `b3d63fa`) and starter assets still describe generic Vite setup. **Fix and gate:** mark each milestone as verified, API-only, shell or planned, document deployment and schema decisions, and remove unreferenced starter assets when replacing the setup notes. Verify a collaborator can follow clean setup and distinguish completed features from pending work.
 
 ## Proposal compared with the baseline
 
