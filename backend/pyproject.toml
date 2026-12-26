@@ -1,3 +1,7 @@
+[build-system]
+requires = ["setuptools>=64", "wheel"]
+build-backend = "setuptools.build_meta"
+
 [project]
 name = "apna-kirana-backend"
 version = "1.0.0"
@@ -9,15 +13,20 @@ dependencies = [
   "alembic",
   "pydantic-settings",
   "python-jose",
+  "httpx",
   "python-multipart",
-  "psycopg[binary]",
-  "aiosqlite",
+  "PyMySQL[rsa]",
+  "tzdata; platform_system == 'Windows'",
   "email-validator",
   "Pillow",
 ]
 
 [project.optional-dependencies]
-test = ["pytest", "httpx"]
+test = ["pytest"]
+browser = ["pytest", "playwright"]
+
+[tool.setuptools.packages.find]
+include = ["app", "app.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
